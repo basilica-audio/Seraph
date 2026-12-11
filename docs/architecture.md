@@ -321,9 +321,14 @@ Three things make the reported number *true* rather than merely plausible:
    *used* when there is latency to compensate - which keeps the zero-latency
    dry path bit-exact.
 
-`SeraphAudioProcessor::processBlock()` compares the engine's current latency
-against the last value it reported and calls `setLatencySamples()` only on a
-change. Both parameters that can cause one (`doubleMode`, `deEssLookahead`) are
+`SeraphAudioProcessor::processBlock()` only publishes the engine's current
+latency into an atomic. A message-thread timer (100 ms) forwards a changed value
+to the host with `setLatencySamples()`; `prepareToPlay()` reports directly, and
+both paths share one mutex that `processBlock()` never takes. `setLatencySamples()`
+is not audio-thread safe (listener lock, host notification, a plain int inside
+`juce::AudioProcessor`). `processBlockBypassed()` delays the input by the
+reported latency through a preallocated ring buffer, so host bypass stays
+aligned with the host's delay compensation. Both parameters that can cause one (`doubleMode`, `deEssLookahead`) are
 marked **non-automatable**, so a host only ever sees a latency change as a
 deliberate user action rather than mid-automation; the change itself is masked
 by a 10 ms fade.

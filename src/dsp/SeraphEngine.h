@@ -63,6 +63,13 @@ public:
     // Processes `block` in place. `block` must have at most the maximum
     // sample/channel counts declared to prepare(); a zero-sample block is a
     // safe no-op. No allocation occurs here.
+    //
+    // Non-finite input samples (NaN, +-Inf) are replaced by 0 before anything
+    // else touches them, so a single bad sample from upstream cannot latch in
+    // the recursive state (detector/envelope/shelf IIRs). Finite samples are
+    // left bit-identical. If the output still contains a non-finite sample
+    // (finite-input overflow), the engine state is reset and the block is
+    // cleared.
     void process (juce::dsp::AudioBlock<float>& block) noexcept;
 
     // Parameter setters, in real units. Safe to call every block from the
@@ -90,6 +97,11 @@ public:
     // Total reported host latency: the de-esser's lookahead plus the
     // doubler's mode-dependent latency. Zero in the default configuration.
     int getLatencySamples() const noexcept;
+
+    // Upper bound of getLatencySamples() across every mode/lookahead
+    // combination at the prepared sample rate. Valid after prepare(); used to
+    // size the processor's bypass delay line.
+    int getMaximumLatencySamples() const noexcept { return maximumLatencySamples; }
 
     // M3 metering (issue #4): the two gain-reducing stages' current gain
     // reduction in dB (positive = reduction, 0 = none/bypassed), refreshed
@@ -144,6 +156,7 @@ private:
     // latency is always a whole number of samples.
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryCompensationDelay;
     int appliedLatencySamples = 0;
+    int maximumLatencySamples = 0;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> airDbSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmoothed;
