@@ -35,6 +35,7 @@ void SeraphEngine::prepare (const juce::dsp::ProcessSpec& spec)
 
     dryCompensationDelay.prepare (spec);
     dryCompensationDelay.setMaximumDelayInSamples (worstCaseLatency + 8);
+    maximumLatencySamples = worstCaseLatency;
 
     airDbSmoothed.reset (sampleRate, smoothingTimeSeconds);
     airDbSmoothed.setCurrentAndTargetValue (lastAirDb);

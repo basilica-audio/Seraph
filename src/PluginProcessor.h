@@ -2,6 +2,10 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include <juce_events/juce_events.h>
+
+#include <atomic>
+#include <mutex>
 
 #include "dsp/SeraphEngine.h"
 #include "presets/PresetManager.h"
@@ -24,6 +28,18 @@ public:
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
 
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    // Host bypass: no processing, but the signal is delayed by the latency
+    // currently reported to the host so it stays aligned with the host's
+    // plugin delay compensation. Zero latency is a bit-exact pass-through.
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlockBypassed;
+
+    // Message-thread entry point that forwards a latency change published by
+    // the audio thread to the host. Called by the internal timer; also
+    // callable directly (message thread only) so tests need not wait for the
+    // timer.
+    void reportPendingLatency();
 
     //==============================================================================
     juce::AudioProcessorEditor* createEditor() override;
@@ -126,12 +142,49 @@ private:
     // session value until the first block after a change.
     void pushParametersToEngine();
 
-    // Last value handed to setLatencySamples(). The doubler's Shift mode and
-    // the de-esser's lookahead both change reported latency, so this is
-    // re-checked every block and reported only on an actual change; both
-    // parameters are non-automatable, so in practice it fires once per
-    // deliberate user action.
-    int lastReportedLatencySamples = 0;
+    // Latency reporting. setLatencySamples() takes JUCE's listener lock and
+    // the VST3/AU wrappers answer with an async-update message (allocation),
+    // and it writes a plain int inside juce::AudioProcessor, so it must never
+    // run on the audio thread nor concurrently from two threads.
+    //
+    //  - processBlock() only publishes engine.getLatencySamples() into
+    //    pendingLatencySamples (relaxed atomic store).
+    //  - LatencyReporter (message thread, 100 ms poll) forwards a changed
+    //    value to the host via reportPendingLatency().
+    //  - Every setLatencySamples() call (reporter and prepareToPlay()) is
+    //    serialised by latencyReportMutex, which processBlock() never takes.
+    //    The mutex is recursive because a host may re-enter prepareToPlay()
+    //    from inside its latency-changed notification, on the same thread.
+    //  - reportedLatencySamples is the last value handed to the host. It is
+    //    only touched under latencyReportMutex; it is not read back through
+    //    getLatencySamples().
+    //  - reportedLatencyForAudio mirrors it for processBlockBypassed().
+    //
+    // Doubler mode and de-esser lookahead are non-automatable, so this only
+    // fires once per deliberate user action.
+    class LatencyReporter : public juce::Timer
+    {
+    public:
+        explicit LatencyReporter (SeraphAudioProcessor& ownerToUse) : owner (ownerToUse) {}
+        void timerCallback() override { owner.reportPendingLatency(); }
+
+    private:
+        SeraphAudioProcessor& owner;
+    };
+
+    std::atomic<int> pendingLatencySamples { 0 };
+    std::atomic<int> reportedLatencyForAudio { 0 };
+    std::recursive_mutex latencyReportMutex;
+    int reportedLatencySamples = 0; // guarded by latencyReportMutex
+    LatencyReporter latencyReporter { *this };
+
+    // Bypass delay line: per-channel ring buffer, sized in prepareToPlay()
+    // for the engine's worst-case latency, never resized on the audio thread.
+    // processBlock() keeps it fed, so engaging bypass continues the signal
+    // instead of replaying silence or audio from an earlier bypass.
+    void feedBypassRing (const juce::AudioBuffer<float>&) noexcept;
+    juce::AudioBuffer<float> bypassRing;
+    int bypassWritePosition = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SeraphAudioProcessor)
 };
