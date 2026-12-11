@@ -55,13 +55,13 @@ The Gentle Compressor stage (added in M1) sits between Air and the Doubler: dyna
 | `src/params` | Parameter layout and `AudioProcessorValueTreeState` definitions - parameter IDs, ranges, defaults. Single source of truth for what a preset captures. |
 | `src/presets` | M2 preset system (`.scaffold/specs/preset-system-m2.md`) - `PresetManager` (factory/user preset discovery, load/save/import/export, dirty tracking, default resolution) and `PresetBar` (the editor's preset strip). Copied verbatim from sibling plugin nave, the suite's M2 pilot - see nave's `docs/preset-system-notes.md` for the replication recipe. `Localisation.{h,cpp}` installs the German frame-string translation (`resources/i18n/de.txt`). |
 | `src/PluginProcessor.*` | Host plumbing: APVTS construction, `prepareToPlay`/`processBlock`/`reset`, dynamic latency reporting, state save/load (including the schema version stamp), and owning the `PresetManager` instance. Reads APVTS values and pushes them into `SeraphEngine` every block; does not implement any DSP itself. |
-| `src/PluginEditor.*` | A simple, functional GUI: a `PresetBar` strip docked at the top, then one rotary slider per float parameter, a toggle per boolean and a combo box per choice parameter (four rows of six), bound via `Slider`/`Button`/`ComboBoxAttachment`. v0.3.0 extends the same generic grid from 11 to 19 controls rather than redesigning it. A custom vector-drawn GUI is a later milestone (M3). |
+| `src/PluginEditor.*`, `src/gui` | The editor: a rendered background plate with control sprites placed from `resources/gui/layout_manifest.json`, plus the `PresetBar`. It exposes 11 of the 19 parameters (issue #53). |
 
 Dependency direction is one-way: `PluginEditor` -> `params` (via attachments) and `PluginProcessor` -> `params` + `dsp`. `src/dsp` has no upward dependency on the processor or UI, which is what keeps `SeraphEngine` testable in isolation.
 
-## De-Ess: single-band dynamic EQ, no lookahead
+## De-Ess: single-band dynamic EQ
 
-The de-esser is a "spectral subtraction" style dynamic EQ, not a full multiband compressor or a linear-phase FFT de-esser - this is a deliberate choice to keep latency at exactly 0 samples:
+The de-esser is a "spectral subtraction" style dynamic EQ, not a full multiband compressor or a linear-phase FFT de-esser - this keeps latency at 0 samples unless lookahead is enabled:
 
 1. A 2nd-order IIR bandpass filter (`juce::dsp::IIR::Coefficients::makeBandPass`, Q driven by `DeEssWidth`, see below) centered at `DeEssFreq` isolates the sibilance band from a *copy* of each channel's signal.
 2. A one-pole attack/release envelope follower (1 ms attack / 80 ms release) measures that band's level.
@@ -182,7 +182,7 @@ The doubler derives a mono sum of the input and feeds it into **four** independe
 
 Each voice's delay is modulated sinusoidally: `delay(t) = base + depth * sin(2*pi*rate*t)`. For a sinusoidally modulated delay, the instantaneous playback-rate deviation from 1 is `depth * 2*pi*rate`; `DoubleDetune` (in cents, shared across all four voices) is converted to a target peak pitch-ratio deviation (`2^(cents/1200) - 1`) and each voice's `depth` is solved from that (using its own LFO rate) so `DoubleDetune` maps intuitively to "how much wobble", not a raw millisecond value. This is a continuous, smooth modulation (never a sawtooth/reset), which is what makes it click-free - a true discrete pitch shifter would need periodic buffer resets/crossfades and was deliberately not used here.
 
-**v0.2.0** also lowers `DoubleDetune`'s default from 15 to 10 cents (inside the "doesn't sound like an effect" 4-12 cent zone identified across two independent sources in `docs/research-notes.md`) and reshapes its knob taper from linear to a power curve, `cents = 50 * p^2.2` for normalised knob position `p` (`ParameterLayout.cpp`'s `makePowerTaperRange()`), giving the reference-validated 4-20 cent "tight double" register more knob travel than the 20-50 cent "loose chorus" register. The taper only changes the knob-position-to-cents *mapping* - the parameter's stored real-unit value (cents) is unchanged, so this is not a breaking change to saved state (see [Versioning and state migration](#versioning-and-state-migration-v020) below and `docs/design-brief.md` ss6). The range itself (0-50 cents) is unchanged, since the plugin's "small choir spread" goal genuinely needs headroom beyond the reference class's tight-double numbers.
+**v0.2.0** also lowers `DoubleDetune`'s default from 15 to 10 cents (inside the "doesn't sound like an effect" 4-12 cent zone identified across two independent sources in `docs/research-notes.md`) and reshapes its knob taper from linear to a power curve, `cents = 50 * p^2.2` for normalised knob position `p` (`ParameterLayout.cpp`'s `makePowerTaperRange()`), giving the reference-validated 4-20 cent "tight double" register more knob travel than the 20-50 cent "loose chorus" register. The taper only changes the knob-position-to-cents *mapping* - the parameter's stored real-unit value (cents) is unchanged, so this is not a breaking change to saved state (see [Versioning and state migration](#versioning-and-state-migration) below and `docs/design-brief.md` ss6). The range itself (0-50 cents) is unchanged, since the plugin's "small choir spread" goal genuinely needs headroom beyond the reference class's tight-double numbers.
 
 `DoubleWidth` scales each voice's fixed pan position (0% = all four voices centered, a mono-compatible chorus; 100% = the spread in the table above); `Double` scales the combined voices' gain before they're added onto the existing (already de-essed/aired/compressed) signal in the buffer. A `2/numVoices` compensation factor keeps the overall added level consistent regardless of voice count (it reduces to the original v0.1 two-voice gain-staging exactly when `numVoices == 2`). At `Double == 0%` the buffer is left bit-exact untouched (the delay lines/LFO phases still advance internally, fed from live input, so turning `Double` back up doesn't start from stale state) - this is what keeps `Double = 0%` part of the plugin's null test. Mono buffers ignore `DoubleWidth` entirely and sum all four voices at their centered gain, matching the documented v0.1 mono behaviour.
 
@@ -339,33 +339,13 @@ zero-latency reference, in every mode and with lookahead engaged, to within one
 sample. It also checks that at Mix 50% in Shift mode the dry and wet arrivals
 coincide.
 
-## Versioning and state migration (v0.3.0)
+## Versioning and state migration
 
-`getStateInformation()` stamps `stateVersion = 2` on the APVTS root. States
-written by v0.1.x/v0.2.0 carry no such attribute and are treated as version 1
-by absence (`SeraphAudioProcessor::readStateSchemaVersion()`).
+`getStateInformation()` stamps `stateVersion = 2` on the APVTS root. States written by v0.1.x/v0.2.0 carry no such attribute and count as version 1 (`SeraphAudioProcessor::readStateSchemaVersion()`).
 
-Migration from version 1 is deliberately a no-op beyond APVTS's own tolerant
-import. All eight parameters added in v0.3.0 default to the value that
-reproduces v0.2.0 behaviour exactly, and `replaceState()` leaves a parameter's
-live value untouched when its `PARAM` child is absent from the incoming state -
-so an old session lands on neutral defaults with no value rewriting. Both
-halves of that contract are pinned: `tests/StateTests.cpp` checks the parameter
-values, and `tests/EngineTests.cpp` checks that the resulting *render* is
-`memcmp`-identical to a fresh instance, at 44.1/48/96 kHz and block sizes 64
-and 1024.
+No value rewriting is needed. `replaceState()` resets every parameter whose `PARAM` child is absent to its default, and each parameter added since v0.1.0 defaults to the earlier behaviour. `tests/StateTests.cpp` checks the values; `tests/EngineTests.cpp` checks that a restored v0.2.0 session renders identically to a fresh instance. Out-of-range values are clamped to the current range (Air narrowed from ±12 dB to -6/+9 dB in v0.2.0). Changing `DoubleDetune`'s knob taper did not change stored values.
 
-The eight new parameters are appended after the frozen eleven in
-`ParameterLayout.cpp` rather than interleaved in signal-flow order. APVTS
-persists by ID, but hosts that address parameters by *index* (some AU/VST3
-automation lanes do) would otherwise see every existing parameter shift,
-silently re-pointing saved automation. A test pins the ordering.
-
-No parameter ID was renamed or removed.
-
-## Versioning and state migration (v0.2.0)
-
-`DeEssWidth` is a new parameter added in v0.2.0 (`ParamIDs::deEssWidth`, default 40%). Loading a v0.1.0-saved session (which has no `deEssWidth` entry in its `AudioProcessorValueTreeState` XML) does not fail or perturb any other parameter - JUCE 8.0.14's `AudioProcessorValueTreeState::replaceState()` leaves a parameter's live value untouched when its own `PARAM` child is absent from the loaded state, and a freshly constructed `SeraphAudioProcessor` already sits at `DeEssWidth`'s `ParameterLayout` default (40%) before `setStateInformation()` ever runs - so the net effect is the documented "falls back to its default" behaviour (`tests/StateTests.cpp`'s tolerant-import test). `Air`'s range narrowing (±12 dB -> -6/+9 dB) is handled the same way any out-of-range `AudioParameterFloat` load is: `setValueNotifyingHost()`/`convertTo0to1()` clamp silently, so an old session's `Air` value outside the new range lands at whichever new-range edge it's closest to, rather than being rejected. `DoubleDetune`'s taper change is not a state-breaking change at all (see the Doubler section above) - only the knob curve, not the stored cents value, changes. No parameter ID was renamed or removed in v0.2.0 - all existing IDs in `src/params/ParameterIds.h` remain valid.
+Parameters added in v0.3.0 are appended after the original eleven in `ParameterLayout.cpp`, because some hosts address automation by index. A test pins the order. No parameter ID has been renamed or removed.
 
 ## Parameter smoothing
 
