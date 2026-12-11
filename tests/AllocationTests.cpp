@@ -5,6 +5,7 @@
 #include "params/ParameterIds.h"
 #include "TestHelpers.h"
 
+#include <limits>
 #include <catch2/catch_test_macros.hpp>
 
 #include <new>
@@ -371,4 +372,22 @@ TEST_CASE ("The allocation guard itself works", "[dsp][rt-safety][alloc]")
 
         CHECK (guard.count() == 0);
     }
+}
+
+TEST_CASE ("Recovering from an overflowing sample allocates no memory", "[dsp][rt-safety][alloc]")
+{
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 256);
+
+    juce::AudioBuffer<float> buffer (2, 256);
+    juce::MidiBuffer midi;
+    buffer.clear();
+    processor.processBlock (buffer, midi);
+
+    buffer.setSample (0, 5, 3.0e38f);
+    buffer.setSample (1, 6, std::numeric_limits<float>::quiet_NaN());
+
+    const TestAlloc::AllocationGuard guard;
+    processor.processBlock (buffer, midi);
+    CHECK (guard.count() == 0);
 }

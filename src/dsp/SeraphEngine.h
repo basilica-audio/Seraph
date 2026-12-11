@@ -63,6 +63,13 @@ public:
     // Processes `block` in place. `block` must have at most the maximum
     // sample/channel counts declared to prepare(); a zero-sample block is a
     // safe no-op. No allocation occurs here.
+    //
+    // Non-finite input samples (NaN, +-Inf) are replaced by 0 before anything
+    // else touches them, so a single bad sample from upstream cannot latch in
+    // the recursive state (detector/envelope/shelf IIRs). Finite samples are
+    // left bit-identical. If the output or a detector envelope still turns
+    // non-finite (finite-input overflow), the engine state is reset and the
+    // block is cleared.
     void process (juce::dsp::AudioBlock<float>& block) noexcept;
 
     // Parameter setters, in real units. Safe to call every block from the

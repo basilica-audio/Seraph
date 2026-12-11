@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <juce_dsp/juce_dsp.h>
 
 #include <vector>
@@ -125,6 +126,18 @@ public:
     // Current gain reduction in dB, averaged across channels - exposed for
     // metering/tests, not required for correct audio processing.
     float getCurrentGainReductionDb() const noexcept { return currentGainReductionDb; }
+
+    // False once a detector envelope has overflowed or turned NaN. Such a
+    // state never decays, and the gain it produces can still be finite, so
+    // checking the output alone would miss it.
+    bool hasFiniteState() const noexcept
+    {
+        for (const auto envelope : envelopeState)
+            if (! std::isfinite (envelope))
+                return false;
+
+        return true;
+    }
 
 private:
     // v0.2.0: the old fixed detectorQ = 1.2 constant is replaced by

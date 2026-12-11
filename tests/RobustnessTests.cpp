@@ -19,6 +19,54 @@ namespace
         REQUIRE (param != nullptr);
         param->setValueNotifyingHost (param->convertTo0to1 (realValue));
     }
+
+    // Runs a poisoned instance next to a clean one on the same programme and
+    // returns the level difference in dB of the last block. No reset() call:
+    // the plugin has to recover on its own.
+    float levelErrorAfterPoison (int modeIndex, float doubleAmount, const std::vector<float>& poison)
+    {
+        SeraphAudioProcessor poisoned, reference;
+
+        for (auto* processor : { &poisoned, &reference })
+        {
+            processor->prepareToPlay (48000.0, 256);
+            setParam (*processor, ParamIDs::doubleMode, static_cast<float> (modeIndex));
+            setParam (*processor, ParamIDs::doubleAmount, doubleAmount);
+            setParam (*processor, ParamIDs::deEss, 80.0f);
+            setParam (*processor, ParamIDs::deEssLookahead, 2.0f);
+            setParam (*processor, ParamIDs::comp, 80.0f);
+            setParam (*processor, ParamIDs::air, 6.0f);
+        }
+
+        juce::AudioBuffer<float> a (2, 256), b (2, 256);
+        juce::MidiBuffer midi;
+        constexpr int totalBlocks = 400;
+
+        for (int block = 0; block < totalBlocks; ++block)
+        {
+            const auto start = static_cast<juce::int64> (block) * 256;
+            TestHelpers::fillWithSine (a, 48000.0, 1000.0, 0.5f, start);
+            TestHelpers::fillWithSine (b, 48000.0, 1000.0, 0.5f, start);
+
+            if (block == 8)
+                for (size_t i = 0; i < poison.size(); ++i)
+                    a.setSample (static_cast<int> (i % 2), 10 + 10 * static_cast<int> (i), poison[i]);
+
+            poisoned.processBlock (a, midi);
+            reference.processBlock (b, midi);
+            REQUIRE (TestHelpers::allSamplesFinite (a));
+        }
+
+        REQUIRE (b.getRMSLevel (0, 0, 256) > 0.01f);
+
+        float worst = 0.0f;
+
+        for (int channel = 0; channel < 2; ++channel)
+            worst = juce::jmax (worst, std::abs (juce::Decibels::gainToDecibels (a.getRMSLevel (channel, 0, 256))
+                                                 - juce::Decibels::gainToDecibels (b.getRMSLevel (channel, 0, 256))));
+
+        return worst;
+    }
 }
 
 TEST_CASE ("Silence produces silence (and no NaN/Inf)", "[robustness]")
@@ -234,38 +282,6 @@ TEST_CASE ("reset() followed by processBlock does not crash", "[robustness]")
     CHECK (TestHelpers::allSamplesFinite (buffer));
 }
 
-TEST_CASE ("NaN/Inf-poisoned input does not propagate silently corrupted output forever", "[robustness]")
-{
-    // Defensive sweep: feed a block containing NaN/Inf samples (simulating a
-    // misbehaving upstream plugin), then verify the processor recovers
-    // (produces finite output again) once fed finite input on the next
-    // block, rather than latching NaN into internal filter/envelope/delay
-    // state forever via reset().
-    SeraphAudioProcessor processor;
-    processor.prepareToPlay (48000.0, 256);
-
-    auto* deEssParam = processor.apvts.getParameter (ParamIDs::deEss);
-    deEssParam->setValueNotifyingHost (deEssParam->convertTo0to1 (60.0f));
-    auto* doubleParam = processor.apvts.getParameter (ParamIDs::doubleAmount);
-    doubleParam->setValueNotifyingHost (doubleParam->convertTo0to1 (60.0f));
-
-    juce::AudioBuffer<float> poisoned (2, 256);
-    poisoned.clear();
-    poisoned.setSample (0, 10, std::numeric_limits<float>::quiet_NaN());
-    poisoned.setSample (1, 20, std::numeric_limits<float>::infinity());
-
-    juce::MidiBuffer midi;
-    CHECK_NOTHROW (processor.processBlock (poisoned, midi));
-
-    processor.reset();
-
-    juce::AudioBuffer<float> finiteAfter (2, 256);
-    TestHelpers::fillWithSine (finiteAfter, 48000.0, 1000.0, 0.5f);
-
-    CHECK_NOTHROW (processor.processBlock (finiteAfter, midi));
-    CHECK (TestHelpers::allSamplesFinite (finiteAfter));
-}
-
 //==============================================================================
 // v0.3.0 robustness for the new engines (SOTA DSP brief ss6.16).
 namespace
@@ -283,63 +299,26 @@ namespace
     }
 }
 
-TEST_CASE ("NaN/Inf injection recovers after reset() in every doubler mode", "[robustness][doubler]")
+TEST_CASE ("One NaN or Inf input sample does not latch, in any doubler mode", "[robustness][doubler]")
 {
-    // Same contract the pre-existing poisoned-input test above establishes,
-    // extended to the two new engines: a poisoned block must not crash, and
-    // reset() must return the chain to finite output.
-    //
-    // Self-healing without reset() is deliberately NOT claimed. One-pole
-    // envelope followers and IIR filters latch NaN by construction - once a
-    // state variable is NaN, every subsequent multiply-accumulate keeps it
-    // NaN - so recovering without clearing state would need a finiteness
-    // guard on every filter in the chain, including the ones inside
-    // juce::dsp. reset() is the documented remedy, and hosts call it on
-    // transport changes. What the new engines must not do is make this worse,
-    // which is what the per-mode sweep below checks.
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const auto inf = std::numeric_limits<float>::infinity();
+
     for (const auto modeIndex : { 0, 1, 2 })
     {
-        SeraphAudioProcessor processor;
-        processor.prepareToPlay (48000.0, 256);
-
-        selectMode (processor, modeIndex);
-        setParam (processor, ParamIDs::doubleAmount, 90.0f);
-        setParam (processor, ParamIDs::doubleDetune, 30.0f);
-        setParam (processor, ParamIDs::doubleHumanize, 50.0f);
-        setParam (processor, ParamIDs::deEss, 80.0f);
-        setParam (processor, ParamIDs::deEssLookahead, 2.0f);
-
-        juce::AudioBuffer<float> buffer (2, 256);
-        juce::MidiBuffer midi;
-
-        for (int block = 0; block < 8; ++block)
-        {
-            TestHelpers::fillWithSine (buffer, 48000.0, 1000.0, 0.5f, static_cast<juce::int64> (block) * 256);
-            processor.processBlock (buffer, midi);
-        }
-
-        TestHelpers::fillWithSine (buffer, 48000.0, 1000.0, 0.5f);
-        buffer.setSample (0, 10, std::numeric_limits<float>::quiet_NaN());
-        buffer.setSample (1, 20, std::numeric_limits<float>::infinity());
-        buffer.setSample (0, 30, -std::numeric_limits<float>::infinity());
-
         INFO ("doubler mode " << modeName (modeIndex));
-        CHECK_NOTHROW (processor.processBlock (buffer, midi));
+        CHECK (levelErrorAfterPoison (modeIndex, 90.0f, { nan, inf, -inf }) < 1.0f);
+    }
+}
 
-        processor.reset();
-
-        // Enough blocks for the Shift mode's STFT window to refill with clean
-        // audio after the reset.
-        bool recovered = false;
-
-        for (int block = 0; block < 64 && ! recovered; ++block)
-        {
-            TestHelpers::fillWithSine (buffer, 48000.0, 1000.0, 0.5f, static_cast<juce::int64> (block) * 256);
-            processor.processBlock (buffer, midi);
-            recovered = TestHelpers::allSamplesFinite (buffer);
-        }
-
-        CHECK (recovered);
+TEST_CASE ("A finite sample large enough to overflow does not latch", "[robustness]")
+{
+    // Doubler send at 0: recovery here goes through an engine reset, which
+    // restarts the LFOs and would otherwise differ in phase from the reference.
+    for (const auto huge : { 1.0e30f, 3.0e38f })
+    {
+        INFO ("sample " << huge);
+        CHECK (levelErrorAfterPoison (0, 0.0f, { huge, -huge }) < 1.0f);
     }
 }
 

@@ -1,6 +1,8 @@
 #include "SeraphEngine.h"
 #include "RealtimeCoefficients.h"
 
+#include <cmath>
+
 SeraphEngine::SeraphEngine() = default;
 
 float SeraphEngine::getAirDesignFrequencyHz() const noexcept
@@ -168,6 +170,17 @@ void SeraphEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
     if (numSamples == 0)
         return;
 
+    // Scrub non-finite input before the dry capture so the Mix dry path is
+    // clean too. One compare per sample; finite samples are not written.
+    for (size_t channel = 0; channel < numChannels; ++channel)
+    {
+        auto* data = block.getChannelPointer (channel);
+
+        for (size_t sample = 0; sample < numSamples; ++sample)
+            if (! std::isfinite (data[sample]))
+                data[sample] = 0.0f;
+    }
+
     const auto airDb = airDbSmoothed.skip (static_cast<int> (numSamples));
 
     // Real-time-safe recompute: ArrayCoefficients::makeHighShelf returns a
@@ -251,5 +264,31 @@ void SeraphEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
                 wetData[index] = dry * (1.0f - wetMix) + wetData[index] * wetMix;
             }
         }
+    }
+
+    // Last line of defence: finite but enormous input can still overflow
+    // inside the chain. If anything non-finite reached the output or a
+    // detector envelope, drop the recursive state (allocation-free) and emit
+    // silence for this block.
+    bool outputFinite = deEsser.hasFiniteState() && compressor.hasFiniteState();
+
+    for (size_t channel = 0; channel < numChannels && outputFinite; ++channel)
+    {
+        const auto* data = block.getChannelPointer (channel);
+
+        for (size_t sample = 0; sample < numSamples; ++sample)
+        {
+            if (! std::isfinite (data[sample]))
+            {
+                outputFinite = false;
+                break;
+            }
+        }
+    }
+
+    if (! outputFinite)
+    {
+        reset();
+        block.clear();
     }
 }
