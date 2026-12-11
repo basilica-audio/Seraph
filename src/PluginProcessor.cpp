@@ -234,26 +234,39 @@ void SeraphAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
 
 void SeraphAudioProcessor::pushParametersToEngine()
 {
-    engine.setDeEssAmountProportion (deEssAmount->load (std::memory_order_relaxed) * 0.01f);
-    engine.setDeEssFrequencyHz (deEssFreqHz->load (std::memory_order_relaxed));
-    engine.setDeEssWidthProportion (deEssWidth->load (std::memory_order_relaxed) * 0.01f);
-    engine.setDeEssListenEnabled (deEssListen->load (std::memory_order_relaxed) >= 0.5f);
-    engine.setDeEssLinkEnabled (deEssLink->load (std::memory_order_relaxed) >= 0.5f);
-    engine.setDeEssKneeDb (deEssKnee->load (std::memory_order_relaxed));
-    engine.setDeEssLookaheadMs (deEssLookahead->load (std::memory_order_relaxed));
-    engine.setAirDb (airDb->load (std::memory_order_relaxed));
-    engine.setAirFrequencyChoice (static_cast<int> (std::lround (airFreq->load (std::memory_order_relaxed))));
-    engine.setCompAmountProportion (compAmount->load (std::memory_order_relaxed) * 0.01f);
-    engine.setCompLinkEnabled (compLink->load (std::memory_order_relaxed) >= 0.5f);
-    engine.setDoubleAmountProportion (doubleAmount->load (std::memory_order_relaxed) * 0.01f);
-    engine.setDoubleDetuneCents (doubleDetuneCents->load (std::memory_order_relaxed));
-    engine.setDoubleWidthProportion (doubleWidth->load (std::memory_order_relaxed) * 0.01f);
-    engine.setDoubleMode (static_cast<Doubler::Mode> (
-        juce::jlimit (0, 2, static_cast<int> (std::lround (doubleMode->load (std::memory_order_relaxed))))));
-    engine.setDoubleHumanizeProportion (doubleHumanize->load (std::memory_order_relaxed) * 0.01f);
-    engine.setDoubleFormantPreserveEnabled (doubleFormant->load (std::memory_order_relaxed) >= 0.5f);
-    engine.setMixProportion (mixPercent->load (std::memory_order_relaxed) * 0.01f);
-    engine.setOutputDb (outputDb->load (std::memory_order_relaxed));
+    // A host or a hand-edited state can deliver NaN, which jlimit() passes
+    // straight through into filter coefficients. A non-finite value is
+    // skipped, so the engine keeps the last good one.
+    const auto apply = [] (const std::atomic<float>* parameter, auto&& setter)
+    {
+        const auto value = parameter->load (std::memory_order_relaxed);
+
+        if (std::isfinite (value))
+            setter (value);
+    };
+
+    apply (deEssAmount, [this] (float v) { engine.setDeEssAmountProportion (v * 0.01f); });
+    apply (deEssFreqHz, [this] (float v) { engine.setDeEssFrequencyHz (v); });
+    apply (deEssWidth, [this] (float v) { engine.setDeEssWidthProportion (v * 0.01f); });
+    apply (deEssListen, [this] (float v) { engine.setDeEssListenEnabled (v >= 0.5f); });
+    apply (deEssLink, [this] (float v) { engine.setDeEssLinkEnabled (v >= 0.5f); });
+    apply (deEssKnee, [this] (float v) { engine.setDeEssKneeDb (v); });
+    apply (deEssLookahead, [this] (float v) { engine.setDeEssLookaheadMs (v); });
+    apply (airDb, [this] (float v) { engine.setAirDb (v); });
+    apply (airFreq, [this] (float v) { engine.setAirFrequencyChoice (static_cast<int> (std::lround (v))); });
+    apply (compAmount, [this] (float v) { engine.setCompAmountProportion (v * 0.01f); });
+    apply (compLink, [this] (float v) { engine.setCompLinkEnabled (v >= 0.5f); });
+    apply (doubleAmount, [this] (float v) { engine.setDoubleAmountProportion (v * 0.01f); });
+    apply (doubleDetuneCents, [this] (float v) { engine.setDoubleDetuneCents (v); });
+    apply (doubleWidth, [this] (float v) { engine.setDoubleWidthProportion (v * 0.01f); });
+    apply (doubleMode, [this] (float v)
+    {
+        engine.setDoubleMode (static_cast<Doubler::Mode> (juce::jlimit (0, 2, static_cast<int> (std::lround (v)))));
+    });
+    apply (doubleHumanize, [this] (float v) { engine.setDoubleHumanizeProportion (v * 0.01f); });
+    apply (doubleFormant, [this] (float v) { engine.setDoubleFormantPreserveEnabled (v >= 0.5f); });
+    apply (mixPercent, [this] (float v) { engine.setMixProportion (v * 0.01f); });
+    apply (outputDb, [this] (float v) { engine.setOutputDb (v); });
 }
 
 void SeraphAudioProcessor::releaseResources()
@@ -395,14 +408,10 @@ void SeraphAudioProcessor::setStateInformation (const void* data, int sizeInByte
     if (xmlState == nullptr || ! xmlState->hasTagName (apvts.state.getType()))
         return;
 
-    // Migration from schema version 1 (v0.1.x/v0.2.0) is deliberately a no-op
-    // beyond APVTS's own tolerant import: every parameter added in v0.3.0
-    // defaults to the value that reproduces v0.2.0 behaviour exactly, and
-    // replaceState() leaves a parameter's live value untouched when its PARAM
-    // child is absent from the incoming state (JUCE 8.0.14,
-    // updateParameterConnectionsToChildTrees()). So an old state lands on
-    // neutral defaults for all eight new parameters with no value rewriting -
-    // see tests/StateTests.cpp's migration case, which pins that contract.
+    // Migration from schema version 1 (v0.1.x/v0.2.0) needs no value rewriting:
+    // replaceState() resets every parameter whose PARAM child is absent to its
+    // default, and each parameter added in v0.3.0 defaults to the value that
+    // reproduces v0.2.0 behaviour. tests/StateTests.cpp pins this.
     apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
 }
 

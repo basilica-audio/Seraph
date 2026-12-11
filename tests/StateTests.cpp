@@ -1,8 +1,12 @@
 #include "PluginProcessor.h"
+#include "TestHelpers.h"
 #include "params/ParameterIds.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <limits>
+#include <vector>
 
 TEST_CASE ("State round-trip preserves non-default values of every parameter", "[state]")
 {
@@ -334,4 +338,119 @@ TEST_CASE ("A v0.2.0-shaped state migrates to 8 neutral defaults and 11 exact va
     CHECK (realValue (ParamIDs::deEssLookahead) == Catch::Approx (0.0f).margin (1e-3));
     CHECK (realValue (ParamIDs::airFreq) == Catch::Approx (1.0f).margin (1e-3));         // 12 kHz
     CHECK (realValue (ParamIDs::compLink) == Catch::Approx (0.0f).margin (1e-3));
+}
+
+//==============================================================================
+// Audit 2026-12: restored state is untrusted input.
+namespace
+{
+    float realParameterValue (SeraphAudioProcessor& processor, const char* id)
+    {
+        auto* param = processor.apvts.getParameter (id);
+        REQUIRE (param != nullptr);
+        return param->convertFrom0to1 (param->getValue());
+    }
+
+    void load (SeraphAudioProcessor& processor, const juce::XmlElement& xml)
+    {
+        juce::MemoryBlock binary;
+        juce::AudioProcessor::copyXmlToBinary (xml, binary);
+        processor.setStateInformation (binary.getData(), static_cast<int> (binary.getSize()));
+    }
+
+    void addStateValue (juce::XmlElement& state, const char* id, const juce::String& value)
+    {
+        auto* param = state.createNewChildElement ("PARAM");
+        param->setAttribute ("id", id);
+        param->setAttribute ("value", value);
+    }
+
+    bool rendersAudibleFiniteOutput (SeraphAudioProcessor& processor)
+    {
+        juce::AudioBuffer<float> buffer (2, 512);
+        juce::MidiBuffer midi;
+
+        for (int block = 0; block < 16; ++block)
+        {
+            TestHelpers::fillWithSine (buffer, 48000.0, 1000.0, 0.5f, static_cast<juce::int64> (block) * 512);
+            processor.processBlock (buffer, midi);
+
+            if (! TestHelpers::allSamplesFinite (buffer))
+                return false;
+        }
+
+        return buffer.getRMSLevel (0, 0, 512) > 0.01f;
+    }
+}
+
+TEST_CASE ("Restoring a state without the latency parameters resets them to their defaults", "[state][migration]")
+{
+    SeraphAudioProcessor processor;
+
+    for (const auto* id : { ParamIDs::doubleMode, ParamIDs::deEssLookahead })
+        processor.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
+
+    juce::XmlElement oldState ("PARAMETERS");
+    addStateValue (oldState, ParamIDs::deEss, "30");
+    load (processor, oldState);
+
+    CHECK (realParameterValue (processor, ParamIDs::doubleMode) == Catch::Approx (0.0f));
+    CHECK (realParameterValue (processor, ParamIDs::deEssLookahead) == Catch::Approx (0.0f));
+}
+
+TEST_CASE ("Malformed state is ignored", "[state][robustness]")
+{
+    SeraphAudioProcessor processor;
+    processor.apvts.getParameter (ParamIDs::deEss)->setValueNotifyingHost (0.37f);
+    const auto before = processor.apvts.getParameter (ParamIDs::deEss)->getValue();
+
+    processor.setStateInformation (nullptr, 0);
+
+    const std::vector<unsigned char> garbage (512, 0xA5);
+    processor.setStateInformation (garbage.data(), static_cast<int> (garbage.size()));
+
+    juce::MemoryBlock valid;
+    processor.getStateInformation (valid);
+    processor.setStateInformation (valid.getData(), static_cast<int> (valid.getSize() / 2));
+
+    load (processor, juce::XmlElement ("SOMETHING_ELSE"));
+
+    CHECK (processor.apvts.getParameter (ParamIDs::deEss)->getValue() == before);
+}
+
+TEST_CASE ("Deeply nested and out-of-range state does not break processing", "[state][robustness]")
+{
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+
+    juce::XmlElement nested ("PARAMETERS");
+    auto* node = &nested;
+
+    for (int depth = 0; depth < 2000; ++depth)
+        node = node->createNewChildElement ("PARAM");
+
+    load (processor, nested);
+    CHECK (rendersAudibleFiniteOutput (processor));
+
+    juce::XmlElement hostile ("PARAMETERS");
+    addStateValue (hostile, ParamIDs::deEss, "60");
+    addStateValue (hostile, ParamIDs::deEssFreq, "nan");
+    addStateValue (hostile, ParamIDs::air, "nan");
+    addStateValue (hostile, ParamIDs::comp, "1e999");
+    addStateValue (hostile, ParamIDs::doubleMode, "nan");
+    load (processor, hostile);
+
+    CHECK (rendersAudibleFiniteOutput (processor));
+}
+
+TEST_CASE ("A NaN parameter value from the host does not reach the filters", "[state][robustness]")
+{
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+    processor.apvts.getParameter (ParamIDs::deEss)->setValueNotifyingHost (0.6f);
+
+    for (const auto* id : { ParamIDs::deEssFreq, ParamIDs::air })
+        processor.apvts.getParameter (id)->setValueNotifyingHost (std::numeric_limits<float>::quiet_NaN());
+
+    CHECK (rendersAudibleFiniteOutput (processor));
 }
