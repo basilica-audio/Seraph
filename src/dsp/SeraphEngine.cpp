@@ -1,7 +1,6 @@
 #include "SeraphEngine.h"
+#include "NonFiniteGuard.h"
 #include "RealtimeCoefficients.h"
-
-#include <cmath>
 
 SeraphEngine::SeraphEngine() = default;
 
@@ -177,7 +176,7 @@ void SeraphEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
         auto* data = block.getChannelPointer (channel);
 
         for (size_t sample = 0; sample < numSamples; ++sample)
-            if (! std::isfinite (data[sample]))
+            if (! basilica::isFiniteSample (data[sample]))
                 data[sample] = 0.0f;
     }
 
@@ -278,7 +277,7 @@ void SeraphEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
 
         for (size_t sample = 0; sample < numSamples; ++sample)
         {
-            if (! std::isfinite (data[sample]))
+            if (! basilica::isFiniteSample (data[sample]))
             {
                 outputFinite = false;
                 break;

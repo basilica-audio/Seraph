@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cmath>
+#include "NonFiniteGuard.h"
 #include <juce_dsp/juce_dsp.h>
 
 // A gentle, broadband, feed-forward downward compressor ("glue" style,
@@ -68,10 +68,10 @@ public:
     bool hasFiniteState() const noexcept
     {
         for (size_t channel = 0; channel < envelopeFastState.size(); ++channel)
-            if (! std::isfinite (envelopeFastState[channel]) || ! std::isfinite (envelopeSlowState[channel]))
+            if (! basilica::isFiniteSample (envelopeFastState[channel]) || ! basilica::isFiniteSample (envelopeSlowState[channel]))
                 return false;
 
-        return std::isfinite (linkedEnvelopeFast) && std::isfinite (linkedEnvelopeSlow);
+        return basilica::isFiniteSample (linkedEnvelopeFast) && basilica::isFiniteSample (linkedEnvelopeSlow);
     }
 
 private:

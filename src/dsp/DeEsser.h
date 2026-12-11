@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cmath>
+#include "NonFiniteGuard.h"
 #include <juce_dsp/juce_dsp.h>
 
 #include <vector>
@@ -133,7 +133,7 @@ public:
     bool hasFiniteState() const noexcept
     {
         for (const auto envelope : envelopeState)
-            if (! std::isfinite (envelope))
+            if (! basilica::isFiniteSample (envelope))
                 return false;
 
         return true;
