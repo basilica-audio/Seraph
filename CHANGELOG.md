@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Host bypass now delays the signal by the reported latency, so a bypassed track stays aligned with
   the host's delay compensation (#49). *Sound: bypassed output moves only when latency is above
   zero; at zero latency it is a bit-exact pass-through.*
+- A single NaN, infinite or overflowing input sample could leave filters and envelopes stuck, muting
+  the plugin until the host reset it. Non-finite input is now replaced by silence, and a state that
+  still overflows is cleared automatically (#48). *Sound: unchanged for finite, sane-level input.*
 
 ### Security
 

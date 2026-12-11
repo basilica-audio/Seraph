@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NonFiniteGuard.h"
 #include <juce_dsp/juce_dsp.h>
 
 // A gentle, broadband, feed-forward downward compressor ("glue" style,
@@ -62,6 +63,16 @@ public:
     // Current gain reduction in dB, averaged across channels - exposed for
     // metering/tests, not required for correct audio processing.
     float getCurrentGainReductionDb() const noexcept { return currentGainReductionDb; }
+
+    // False once an envelope has overflowed or turned NaN (see DeEsser).
+    bool hasFiniteState() const noexcept
+    {
+        for (size_t channel = 0; channel < envelopeFastState.size(); ++channel)
+            if (! basilica::isFiniteSample (envelopeFastState[channel]) || ! basilica::isFiniteSample (envelopeSlowState[channel]))
+                return false;
+
+        return basilica::isFiniteSample (linkedEnvelopeFast) && basilica::isFiniteSample (linkedEnvelopeSlow);
+    }
 
 private:
     static constexpr float thresholdMinDb = -20.0f; // threshold at amount == 100%
