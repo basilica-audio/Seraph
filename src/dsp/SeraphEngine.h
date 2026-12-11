@@ -91,6 +91,11 @@ public:
     // doubler's mode-dependent latency. Zero in the default configuration.
     int getLatencySamples() const noexcept;
 
+    // Upper bound of getLatencySamples() across every mode/lookahead
+    // combination at the prepared sample rate. Valid after prepare(); used to
+    // size the processor's bypass delay line.
+    int getMaximumLatencySamples() const noexcept { return maximumLatencySamples; }
+
     // M3 metering (issue #4): the two gain-reducing stages' current gain
     // reduction in dB (positive = reduction, 0 = none/bypassed), refreshed
     // once per process() call by the stages themselves. Read by
@@ -144,6 +149,7 @@ private:
     // latency is always a whole number of samples.
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryCompensationDelay;
     int appliedLatencySamples = 0;
+    int maximumLatencySamples = 0;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> airDbSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmoothed;

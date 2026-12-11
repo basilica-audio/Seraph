@@ -5,6 +5,8 @@
 
 #include <BinaryData.h>
 
+#include <cmath>
+
 namespace
 {
     // The small, Seraph-specific config surface PresetManager needs (see
@@ -112,9 +114,30 @@ SeraphAudioProcessor::SeraphAudioProcessor()
     // preset > the ParameterLayout defaults apvts was just constructed
     // with above (see PresetManager::applyStartupDefault()'s docs).
     presetManager.applyStartupDefault();
+
+    latencyReporter.startTimer (100);
 }
 
-SeraphAudioProcessor::~SeraphAudioProcessor() = default;
+SeraphAudioProcessor::~SeraphAudioProcessor()
+{
+    latencyReporter.stopTimer();
+}
+
+void SeraphAudioProcessor::reportPendingLatency()
+{
+    const std::lock_guard<std::recursive_mutex> lock (latencyReportMutex);
+
+    // Read under the lock: a value read before it could be older than the one
+    // a concurrent prepareToPlay() has just reported.
+    const auto pending = pendingLatencySamples.load (std::memory_order_relaxed);
+
+    if (pending != reportedLatencySamples)
+    {
+        reportedLatencySamples = pending;
+        reportedLatencyForAudio.store (pending, std::memory_order_relaxed);
+        setLatencySamples (pending);
+    }
+}
 
 //==============================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout SeraphAudioProcessor::createParameterLayout()
@@ -191,8 +214,22 @@ void SeraphAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     // a phase vocoder and the de-esser's lookahead is a real delay. In the
     // default configuration (Classic mode, no lookahead) this is still 0.
     // See docs/architecture.md.
-    lastReportedLatencySamples = engine.getLatencySamples();
-    setLatencySamples (lastReportedLatencySamples);
+    //
+    // prepareToPlay() may run on any non-audio thread, so it shares
+    // latencyReportMutex with the message-thread reporter.
+    const auto latency = engine.getLatencySamples();
+
+    bypassRing.setSize (juce::jmax (1, static_cast<int> (spec.numChannels)),
+                        engine.getMaximumLatencySamples() + 16, false, true, false);
+    bypassWritePosition = 0;
+
+    {
+        const std::lock_guard<std::recursive_mutex> lock (latencyReportMutex);
+        pendingLatencySamples.store (latency, std::memory_order_relaxed);
+        reportedLatencySamples = latency;
+        reportedLatencyForAudio.store (latency, std::memory_order_relaxed);
+        setLatencySamples (latency);
+    }
 }
 
 void SeraphAudioProcessor::pushParametersToEngine()
@@ -226,6 +263,34 @@ void SeraphAudioProcessor::releaseResources()
 void SeraphAudioProcessor::reset()
 {
     engine.reset();
+    bypassRing.clear();
+    bypassWritePosition = 0;
+}
+
+void SeraphAudioProcessor::feedBypassRing (const juce::AudioBuffer<float>& buffer) noexcept
+{
+    const auto capacity = bypassRing.getNumSamples();
+    const auto numSamples = buffer.getNumSamples();
+
+    if (capacity < 2 || numSamples == 0)
+        return;
+
+    for (int channel = 0; channel < juce::jmin (buffer.getNumChannels(), bypassRing.getNumChannels()); ++channel)
+    {
+        const auto* data = buffer.getReadPointer (channel);
+        auto* ring = bypassRing.getWritePointer (channel);
+        auto position = bypassWritePosition;
+
+        for (int sample = 0; sample < numSamples; ++sample)
+        {
+            ring[position] = std::isfinite (data[sample]) ? data[sample] : 0.0f;
+
+            if (++position >= capacity)
+                position = 0;
+        }
+    }
+
+    bypassWritePosition = (bypassWritePosition + numSamples) % capacity;
 }
 
 bool SeraphAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -258,21 +323,14 @@ void SeraphAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         buffer.clear (channel, 0, buffer.getNumSamples());
 
     pushParametersToEngine();
+    feedBypassRing (buffer);
 
     juce::dsp::AudioBlock<float> block (buffer);
     engine.process (block);
 
-    // Report a latency change as soon as it happens. setLatencySamples() is
-    // safe to call from the audio thread in JUCE 8 (it forwards to the host's
-    // own notification path); guarding on an actual change keeps it from
-    // notifying the host every single block.
-    const auto latencySamples = engine.getLatencySamples();
-
-    if (latencySamples != lastReportedLatencySamples)
-    {
-        lastReportedLatencySamples = latencySamples;
-        setLatencySamples (latencySamples);
-    }
+    // Publish the (possibly just-changed) latency. Only the message thread
+    // may call setLatencySamples(): see reportPendingLatency().
+    pendingLatencySamples.store (engine.getLatencySamples(), std::memory_order_relaxed);
 
     // M3 meter surface (issue #4): republish the engine's per-block gain
     // reduction readings as relaxed atomics for the GUI's needle meters -
@@ -346,6 +404,55 @@ void SeraphAudioProcessor::setStateInformation (const void* data, int sizeInByte
     // neutral defaults for all eight new parameters with no value rewriting -
     // see tests/StateTests.cpp's migration case, which pins that contract.
     apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
+}
+
+void SeraphAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const auto numSamples = buffer.getNumSamples();
+    const auto totalNumInputChannels = getTotalNumInputChannels();
+    const auto totalNumOutputChannels = getTotalNumOutputChannels();
+
+    for (auto channel = totalNumInputChannels; channel < totalNumOutputChannels; ++channel)
+        if (channel < buffer.getNumChannels())
+            buffer.clear (channel, 0, numSamples);
+
+    const auto capacity = bypassRing.getNumSamples();
+    const auto ringChannels = bypassRing.getNumChannels();
+
+    if (capacity < 2 || numSamples == 0)
+        return;
+
+    const auto delay = juce::jlimit (0, capacity - 1, reportedLatencyForAudio.load (std::memory_order_relaxed));
+    const auto channels = juce::jmin (buffer.getNumChannels(), ringChannels);
+    const auto startPosition = bypassWritePosition;
+
+    // The ring is written before it is read, so delay 0 returns the input
+    // sample unchanged (bit-exact pass-through) and the line stays warm.
+    for (int channel = 0; channel < channels; ++channel)
+    {
+        auto* data = buffer.getWritePointer (channel);
+        auto* ring = bypassRing.getWritePointer (channel);
+        auto position = startPosition;
+
+        for (int sample = 0; sample < numSamples; ++sample)
+        {
+            ring[position] = data[sample];
+
+            auto readPosition = position - delay;
+
+            if (readPosition < 0)
+                readPosition += capacity;
+
+            data[sample] = ring[readPosition];
+
+            if (++position >= capacity)
+                position = 0;
+        }
+    }
+
+    bypassWritePosition = (startPosition + numSamples) % capacity;
 }
 
 //==============================================================================

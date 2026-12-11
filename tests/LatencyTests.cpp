@@ -7,6 +7,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <functional>
+#include <juce_events/juce_events.h>
+#include <thread>
 #include <vector>
 
 // Latency contract (SOTA DSP brief ss3.3/ss6.9).
@@ -42,6 +46,11 @@ namespace
             buffer.clear();
             processor.processBlock (buffer, midi);
         }
+
+        // Latency changes are published by processBlock() and forwarded to
+        // the host from the message thread; the tests run on that thread, so
+        // flush the pending report instead of waiting for the timer.
+        processor.reportPendingLatency();
     }
 
     // Pushes a single band-limited click through the processor and returns
@@ -512,5 +521,344 @@ TEST_CASE ("Sample-rate matrix reprepare: 44.1k -> 96k -> 192k across block size
             CHECK_NOTHROW (processor.processBlock (buffer, midi));
             CHECK (TestHelpers::allSamplesFinite (buffer));
         }
+    }
+}
+
+//==============================================================================
+// Audit 2026-12: latency reporting threading and host bypass alignment.
+namespace
+{
+    thread_local bool isAudioWorkerThread = false;
+
+    // Records whether a latency-change notification ever arrives on the
+    // worker thread that runs processBlock().
+    struct LatencyThreadListener final : juce::AudioProcessorListener
+    {
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+        {
+            if (! details.latencyChanged)
+                return;
+
+            ++totalCalls;
+
+            if (isAudioWorkerThread)
+                ++callsOnWorker;
+        }
+
+        std::atomic<int> totalCalls { 0 };
+        std::atomic<int> callsOnWorker { 0 };
+    };
+
+    int engineLatencyFor (double sampleRate, int blockSize, int modeIndex, float lookaheadMs)
+    {
+        SeraphEngine engine;
+
+        juce::dsp::ProcessSpec spec;
+        spec.sampleRate = sampleRate;
+        spec.maximumBlockSize = static_cast<juce::uint32> (blockSize);
+        spec.numChannels = 2;
+        engine.prepare (spec);
+        engine.setDoubleMode (static_cast<Doubler::Mode> (modeIndex));
+        engine.setDeEssLookaheadMs (lookaheadMs);
+        return engine.getLatencySamples();
+    }
+
+    bool pumpUntil (const std::function<bool()>& condition, int timeoutMs)
+    {
+        const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32> (timeoutMs);
+
+        while (! condition())
+        {
+            if (juce::Time::getMillisecondCounter() > deadline)
+                return false;
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        }
+
+        return true;
+    }
+}
+
+TEST_CASE ("A latency change made in processBlock is reported from the message thread, never the audio thread",
+           "[latency][threading]")
+{
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 256);
+
+    LatencyThreadListener listener;
+    processor.addListener (&listener);
+
+    setParam (processor, ParamIDs::doubleMode, 2.0f);
+
+    std::thread worker ([&]
+    {
+        isAudioWorkerThread = true;
+
+        juce::AudioBuffer<float> buffer (2, 256);
+        juce::MidiBuffer midi;
+
+        for (int block = 0; block < 32; ++block)
+        {
+            TestHelpers::fillWithSine (buffer, 48000.0, 440.0, 0.3f, static_cast<juce::int64> (block) * 256);
+            processor.processBlock (buffer, midi);
+        }
+    });
+
+    worker.join();
+
+    // Red on main: processBlock() called setLatencySamples() itself, so the
+    // listener fired on the worker thread.
+    CHECK (listener.callsOnWorker.load() == 0);
+
+    const auto expected = engineLatencyFor (48000.0, 256, 2, 0.0f);
+    REQUIRE (expected > 0);
+
+    CHECK (pumpUntil ([&] { return processor.getLatencySamples() == expected; }, 3000));
+    CHECK (processor.getLatencySamples() == expected);
+    CHECK (listener.callsOnWorker.load() == 0);
+    CHECK (listener.totalCalls.load() >= 1);
+
+    processor.removeListener (&listener);
+}
+
+TEST_CASE ("prepareToPlay, mode changes and the message loop can run concurrently and settle on the engine's latency",
+           "[latency][threading]")
+{
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (44100.0, 512);
+
+    std::atomic<bool> stop { false };
+    std::atomic<bool> sawNonFinite { false };
+
+    std::thread automationThread ([&]
+    {
+        int i = 0;
+
+        while (! stop.load (std::memory_order_relaxed))
+        {
+            setParam (processor, ParamIDs::doubleMode, static_cast<float> (i % 3));
+            setParam (processor, ParamIDs::deEssLookahead, static_cast<float> (i % 3));
+            ++i;
+            std::this_thread::yield();
+        }
+    });
+
+    std::thread hostThread ([&]
+    {
+        isAudioWorkerThread = true;
+
+        for (int iteration = 0; iteration < 10; ++iteration)
+        {
+            for (const auto sampleRate : { 44100.0, 96000.0, 48000.0 })
+            {
+                for (const auto blockSize : { 64, 1024 })
+                {
+                    processor.prepareToPlay (sampleRate, blockSize);
+
+                    juce::AudioBuffer<float> buffer (2, blockSize);
+                    juce::MidiBuffer midi;
+
+                    for (int block = 0; block < 2; ++block)
+                    {
+                        TestHelpers::fillWithSine (buffer, sampleRate, 220.0);
+                        processor.processBlock (buffer, midi);
+
+                        if (! TestHelpers::allSamplesFinite (buffer))
+                            sawNonFinite.store (true);
+                    }
+                }
+            }
+        }
+
+        stop.store (true);
+    });
+
+    while (! stop.load())
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
+
+    automationThread.join();
+    hostThread.join();
+
+    CHECK_FALSE (sawNonFinite.load());
+
+    // Settle: one block on the final parameter values, then the report.
+    juce::AudioBuffer<float> buffer (2, 1024);
+    juce::MidiBuffer midi;
+    buffer.clear();
+    processor.processBlock (buffer, midi);
+
+    auto* mode = processor.apvts.getParameter (ParamIDs::doubleMode);
+    auto* lookahead = processor.apvts.getParameter (ParamIDs::deEssLookahead);
+    const auto modeIndex = juce::jlimit (0, 2, static_cast<int> (std::lround (mode->convertFrom0to1 (mode->getValue()))));
+    const auto lookaheadMs = lookahead->convertFrom0to1 (lookahead->getValue());
+    const auto expected = engineLatencyFor (48000.0, 1024, modeIndex, lookaheadMs);
+
+    processor.reportPendingLatency();
+    CHECK (processor.getLatencySamples() == expected);
+}
+
+TEST_CASE ("Host bypass delays the input by the reported latency, per channel", "[latency][bypass]")
+{
+    struct Config { int modeIndex; float lookaheadMs; };
+
+    for (const auto config : { Config { 2, 0.0f }, Config { 0, 2.0f }, Config { 2, 2.0f } })
+    {
+        SeraphAudioProcessor processor;
+        processor.prepareToPlay (48000.0, 256);
+
+        setParam (processor, ParamIDs::doubleMode, static_cast<float> (config.modeIndex));
+        setParam (processor, ParamIDs::deEssLookahead, config.lookaheadMs);
+        settle (processor, 256, 4);
+
+        const auto latency = processor.getLatencySamples();
+        INFO ("mode " << config.modeIndex << ", lookahead " << config.lookaheadMs << " ms, latency " << latency);
+        REQUIRE (latency > 0);
+
+        // Distinct per-channel content; odd block length to cross the ring wrap.
+        constexpr int total = 6000;
+        constexpr int blockSize = 97;
+        std::vector<float> in0 (total), in1 (total), out0 (total), out1 (total);
+
+        for (int i = 0; i < total; ++i)
+        {
+            in0[static_cast<size_t> (i)] = std::sin (0.01f * static_cast<float> (i)) * 0.5f + 0.001f * static_cast<float> (i % 7);
+            in1[static_cast<size_t> (i)] = std::cos (0.023f * static_cast<float> (i)) * 0.4f - 0.002f * static_cast<float> (i % 5);
+        }
+
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        juce::MidiBuffer midi;
+
+        for (int position = 0; position < total; position += blockSize)
+        {
+            const auto length = std::min (blockSize, total - position);
+            buffer.setSize (2, length, false, false, true);
+
+            for (int i = 0; i < length; ++i)
+            {
+                buffer.setSample (0, i, in0[static_cast<size_t> (position + i)]);
+                buffer.setSample (1, i, in1[static_cast<size_t> (position + i)]);
+            }
+
+            processor.processBlockBypassed (buffer, midi);
+
+            for (int i = 0; i < length; ++i)
+            {
+                out0[static_cast<size_t> (position + i)] = buffer.getSample (0, i);
+                out1[static_cast<size_t> (position + i)] = buffer.getSample (1, i);
+            }
+        }
+
+        for (int i = 0; i < total; ++i)
+        {
+            const auto expected0 = i >= latency ? in0[static_cast<size_t> (i - latency)] : 0.0f;
+            const auto expected1 = i >= latency ? in1[static_cast<size_t> (i - latency)] : 0.0f;
+
+            if (out0[static_cast<size_t> (i)] != expected0 || out1[static_cast<size_t> (i)] != expected1)
+            {
+                INFO ("first mismatch at sample " << i);
+                FAIL ("bypassed output is not the input delayed by the reported latency");
+            }
+        }
+    }
+}
+
+TEST_CASE ("Host bypass at zero latency is a bit-exact pass-through", "[latency][bypass]")
+{
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 256);
+    REQUIRE (processor.getLatencySamples() == 0);
+
+    juce::AudioBuffer<float> buffer (2, 256), reference (2, 256);
+    juce::MidiBuffer midi;
+
+    for (int block = 0; block < 4; ++block)
+    {
+        TestHelpers::fillWithSine (buffer, 48000.0, 997.0, 0.6f, static_cast<juce::int64> (block) * 256);
+        reference.makeCopyOf (buffer);
+        processor.processBlockBypassed (buffer, midi);
+
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < 256; ++i)
+                REQUIRE (buffer.getSample (channel, i) == reference.getSample (channel, i));
+    }
+}
+
+TEST_CASE ("A host may re-enter prepareToPlay from its latency notification", "[latency][threading]")
+{
+    struct ReentrantHost final : juce::AudioProcessorListener
+    {
+        explicit ReentrantHost (SeraphAudioProcessor& p) : target (p) {}
+
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+        {
+            if (! details.latencyChanged || inside)
+                return;
+
+            inside = true;
+            target.prepareToPlay (48000.0, 256);
+            ++reprepares;
+            inside = false;
+        }
+
+        SeraphAudioProcessor& target;
+        bool inside = false;
+        int reprepares = 0;
+    };
+
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 256);
+
+    ReentrantHost host (processor);
+    processor.addListener (&host);
+
+    setParam (processor, ParamIDs::doubleMode, 2.0f);
+    settle (processor, 256, 1);
+
+    CHECK (host.reprepares == 1);
+    CHECK (processor.getLatencySamples() == engineLatencyFor (48000.0, 256, 2, 0.0f));
+
+    processor.removeListener (&host);
+}
+
+TEST_CASE ("Engaging host bypass continues the input instead of dropping out", "[latency][bypass]")
+{
+    SeraphAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 256);
+    setParam (processor, ParamIDs::doubleMode, 2.0f);
+    settle (processor, 256, 4);
+
+    const auto latency = processor.getLatencySamples();
+    REQUIRE (latency > 0);
+
+    constexpr int processedBlocks = 24;
+    juce::AudioBuffer<float> buffer (2, 256);
+    juce::MidiBuffer midi;
+
+    const auto inputAt = [] (int index) { return 0.4f * std::sin (0.013f * static_cast<float> (index)); };
+    const auto fill = [&] (int start)
+    {
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < 256; ++i)
+                buffer.setSample (channel, i, inputAt (start + i));
+    };
+
+    for (int block = 0; block < processedBlocks; ++block)
+    {
+        fill (block * 256);
+        processor.processBlock (buffer, midi);
+    }
+
+    const auto start = processedBlocks * 256;
+    fill (start);
+    processor.processBlockBypassed (buffer, midi);
+
+    for (int i = 0; i < 256; ++i)
+    {
+        REQUIRE (buffer.getSample (0, i) == inputAt (start + i - latency));
+        REQUIRE (buffer.getSample (1, i) == inputAt (start + i - latency));
     }
 }

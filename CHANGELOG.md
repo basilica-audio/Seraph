@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Latency changes (Double Mode, De-esser Lookahead) are now reported to the host from the message
+  thread. `processBlock` no longer calls `setLatencySamples()`, which takes a lock, can allocate and
+  raced `prepareToPlay` (#47). *Sound: unchanged.*
+- Host bypass now delays the signal by the reported latency, so a bypassed track stays aligned with
+  the host's delay compensation (#49). *Sound: bypassed output moves only when latency is above
+  zero; at zero latency it is a bit-exact pass-through.*
+
 ### Security
 
 - **JUCE bumped from 8.0.14 to 8.0.18-security.** The four upstream releases since 8.0.14 are
