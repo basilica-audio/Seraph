@@ -66,7 +66,7 @@ Pull requests must pass:
 
 - The **build matrix** (macOS + Windows, Release configuration).
 - **`ctest`** — the full DSP/unit test suite.
-- **`pluginval`** at **strictness level 10** against the built VST3.
+- **`pluginval`** at **strictness level 10** against the built VST3 and AU, and **`auval -strict`** on macOS.
 
 See [`.github/workflows/ci.yml`](.github/workflows/ci.yml) for the exact steps.
 
