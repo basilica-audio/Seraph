@@ -60,9 +60,10 @@ public:
     // Clears filter/delay-line state without deallocating.
     void reset();
 
-    // Processes `block` in place. `block` must have at most the maximum
-    // sample/channel counts declared to prepare(); a zero-sample block is a
-    // safe no-op. No allocation occurs here.
+    // Processes `block` in place. `block` must have at most the channel count
+    // declared to prepare(); a block longer than the declared maximum is
+    // processed in chunks. A zero-sample block is a safe no-op. No allocation
+    // occurs here.
     //
     // Non-finite input samples (NaN, +-Inf) are replaced by 0 before anything
     // else touches them, so a single bad sample from upstream cannot latch in
