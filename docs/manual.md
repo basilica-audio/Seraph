@@ -15,7 +15,7 @@ It combines four processing stages that are normally reached for separately on a
 3. **Gentle Compressor** - evens out dynamics with a "glue" style compressor, so the vocal sits at a consistent level in the mix without audibly pumping.
 4. **Doubler** - a four-voice vocal doubler that thickens a single take into a small-choir spread, in three selectable engines (see [Doubler modes](#doubler-modes) below).
 
-Everything downstream of Mix/Output is a single self-contained channel strip: put Seraph on a vocal or choir bus, dial in de-essing and air to taste, add a touch of glue compression if the take is dynamically uneven, and use the doubler to widen a lead line or thicken a choir part.
+The stages form one channel strip: put Seraph on a vocal or choir bus, dial in de-essing and air to taste, add a touch of glue compression if the take is dynamically uneven, and use the doubler to widen a lead line or thicken a choir part.
 
 ## Where it sits in a heavy-music signal chain
 
@@ -56,10 +56,10 @@ Seraph ships with a preset bar docked at the top of the plugin window: browse Fa
 | **De-Ess Freq** | 3,000-12,000 | 7,000 | Hz | Center frequency of the sibilance detection/reduction band. Female/soprano vocals often sibilate higher (7-9 kHz); lower male vocals or heavily proximity-mic'd takes may need 5-6 kHz. Use **De-Ess Listen** to find the right frequency by ear. |
 | **De-Ess Width** | 0-100 | 40 | % | Detection bandwidth of the sibilance band. Lower values narrow the detector onto just the "ess" energy (more surgical, less likely to catch other high-frequency content); higher values widen it to catch "sh"/breathy/"woosh"-type sibilance too. If De-Ess is reacting to the wrong sound, try adjusting Width before reaching for De-Ess Freq. |
 | **De-Ess Listen** | off/on | off | - | Solos the detected sibilance band instead of the processed vocal, so you can sweep De-Ess Freq/Width and hear exactly which frequency content is being targeted before dialling in reduction. Switch back off before mixing - Listen mode is a tuning aid, not a mix setting. |
-| **Air** | -6 to +9 | +2 | dB | Fixed 12 kHz high-shelf with a wide, gentle transition (starts rising well before the corner). Boost for openness/shimmer above a vocal's natural top end (typical for a lead that needs to cut through a dense mix); cut if a bright mic/preamp or aggressive de-essing has left the vocal sounding thin or harsh. |
+| **Air** | -6 to +9 | +2 | dB | High-shelf with a wide, gentle transition that starts rising well before its corner (set by **Air Freq**). Boost for openness above a vocal's natural top end; cut if a bright mic or heavy de-essing has left the vocal thin or harsh. |
 | **Comp** | 0-100 | 0 | % | Gentle broadband downward-compressor amount with a program-dependent ("auto") release: recovers quickly after an isolated loud moment, glues more audibly during sustained loud passages. Scales both threshold (down to -20 dBFS) and ratio (up to 3:1) together - a "glue" setting, not a squashing limiter. 0% is an exact bypass. No automatic makeup gain is applied; use **Output** to compensate if a higher Comp setting makes the vocal feel quieter. |
 | **Double** | 0-100 | 25 | % | Doubler send amount: how much of the four doubled voices blends in on top of the centered dry signal. 0% is an exact bypass of the doubler. Subtle amounts (10-25%) thicken a lead without an obvious "chorus" effect; higher amounts (40%+) build a fuller small-choir spread, best suited to backing/choir parts rather than an exposed lead line. |
-| **Double Detune** | 0-50 | 10 | cents | Depth of the doubler's continuous pitch wobble (a smooth modulated-delay detune, not a discrete pitch shift - always click-free). The knob spends more of its travel in the low-cents range: values around 5-12 cents sound like a tight, subtle double; the upper end (30-50 cents) sounds looser and more chorus-like. |
+| **Double Detune** | 0-50 | 10 | cents | Detune amount. In Classic mode it sets the depth of a continuous pitch wobble; in Micro and Shift it sets a constant offset per voice. The knob spends more of its travel in the low-cents range: values around 5-12 cents sound like a tight, subtle double; the upper end (30-50 cents) sounds looser and more chorus-like. |
 | **Double Width** | 0-100 | 100 | % | Stereo spread of the doubler's four voices. 0% keeps all four voices centered (mono-compatible, useful if the vocal needs to stay centered in a mono-fold-down-sensitive mix); 100% spreads them across the full stereo field for a wide choir effect. |
 | **Mix** | 0-100 | 100 | % | Overall dry/wet blend. Defaults to 100% (fully processed) since Seraph is meant to be run as a full channel strip, not blended - lower it only for parallel-processing setups (e.g. blending in a de-essed/doubled signal under an otherwise-untouched dry vocal). |
 | **Output** | -24 to +24 | 0 | dB | Output trim, applied after the doubler and before Mix. Use to compensate level changes introduced by Comp or Double before the signal hits the next stage in your chain. |
@@ -117,8 +117,6 @@ A few mechanisms worth knowing about if you want to understand why the three dou
 
 **De-Ess Lookahead delays the detected band along with the audio, not just the audio.** The de-esser works by adding a scaled copy of the detected sibilant band back onto the signal, which only reduces level if the two are time-aligned. The tempting simpler implementation - delay the audio path and run the detector on the undelayed input - would leave the two misaligned by the lookahead length, and because sibilance is effectively noise-like and decorrelated at a 2 ms lag, that misalignment would make the "subtraction" add roughly 0.8x the band's power back in at maximum reduction: the de-esser would boost esses instead of reducing them. Seraph delays both, runs the detector on the undelayed band, and passes the resulting gain through a sliding-minimum window so it reaches its target before the delayed ess arrives rather than chasing it. Measured effect: the onset overshoot a fast attack would otherwise let through drops to at most 0.5 dB of excess over the settled reduction, versus more than 3 dB without lookahead engaged.
 
-**Engineering hygiene:** 108 test cases run on macOS and Windows on every push, plus pluginval at strictness 10 and `auval -strict` - covering zero heap allocations on the audio thread under a replaced allocator (including live mode switches inside the guard), a neutral null at −90 dBFS or better across six sample rates from 44.1 to 192 kHz, and Shift mode processing a full second of 48 kHz stereo audio in well under 100 ms of wall-clock time in a Release build.
-
 ## Tips
 
 - **De-ess before adding Air or Comp.** Sibilance energy sits in the same region Air boosts, and a broadband compressor will react to sibilant peaks just like any other transient - de-essing first keeps both of those stages working on a cleaner signal.
@@ -136,23 +134,18 @@ A few mechanisms worth knowing about if you want to understand why the three dou
 
 ## The editor
 
-Seraph ships the suite's M3 vector editor: a fully runtime-drawn black/gold surface (no bitmap assets) with pointer knobs on engraved scale rings, lamp toggles, and five stage panels laid out in signal-flow order - **De-Ess**, **Air**, **Compressor**, **Doubler**, and **Output**. Choice parameters (Doubler Mode, the Air shelf corner) are detented knobs that snap to and announce their mode names.
+The editor has ten knobs (De-Ess, Freq, Width, Air, Comp, Double, Detune, Spread, Output, Mix), the De-Ess **Listen** lever and two VU dials showing left and right output level. A corner control scales the window to 100, 150 or 200%.
 
-Two needle meters show live gain reduction: **ESS** on the De-Ess panel and **COMP** on the Compressor panel, both in dB of reduction with gentle meter ballistics (the needle rests right at 0 dB and sweeps left as reduction deepens).
+Double Mode, Humanize, Formant Preserve, De-Ess Knee, Lookahead and Link, Air Freq and Comp Link have no control in the window yet ([issue #53](https://github.com/basilica-audio/Seraph/issues/53)). Set them through your host's generic parameter view or a preset.
 
 ### Accessibility
 
-The editor is built to WCAG 2.1 AA:
+Knobs and the lever are keyboard-focusable and carry accessible names. Arrow keys step a knob.
 
-- **Keyboard**: every knob and toggle is Tab-reachable. Arrows step knobs by 1% of their range, Shift+Arrow steps fine (0.1%), PageUp/PageDown by 10%, Home/End jump to the extremes; choice knobs step exactly one mode per arrow press. Toggles flip with Space/Enter. Shift-drag is the mouse analog of Shift+Arrow (fine adjustment).
-- **Visible focus**: a gold focus ring (with a dark halo) marks the focused control at all times.
-- **Screen readers**: every control exposes its printed label as its accessible name, its value with unit ("40.0 %", "7000 Hz"), and its proper role; the five panels are announced as named groups; the meters expose their smoothed reading as a read-only value on demand.
-- **Contrast**: all rendered text/marking pairs hold at least 4.5:1 (WCAG AA), enforced by unit tests against the exact colours drawn.
-
-## Known limitations (v0.3.0)
+## Known limitations
 
 - Detune is capped at +/-50 cents in every mode. Shift mode's engine is capable of far more, but larger intervals need per-voice control and a harmonizer's interface, which is a separate feature rather than a bigger number on this knob.
 - Formant preservation is only meaningful in Shift mode; Classic and Micro do not resample the spectrum, so there is nothing for it to correct.
 - De-Ess's detection threshold is still a fixed, absolute level (not level-relative/adaptive) - a very quiet take may need its gain staged up before De-Ess reacts meaningfully. See `docs/design-brief.md` ss2.1 for the reasoning.
 - The Air shelf is not decramped, so at 15 kHz on a 44.1 kHz session its curve is slightly steeper near Nyquist than the same setting at 96 kHz. Correcting this would change the sound at the default setting and needs its own voicing pass.
-- If a host ever feeds Seraph non-finite audio (NaN/Inf, e.g. from an upstream plugin misbehaving), a transport stop/start or reopening the plugin - which triggers a host `reset()` call - is the reliable way to clear it. This isn't unique to Seraph (envelope followers and filters latch NaN by construction once a state variable goes non-finite), but Shift mode's vendored engine specifically does not recover even from its own internal reset, so the wrapper substitutes silence for non-finite input before the engine ever sees it.
+- Non-finite input samples (NaN or Inf from a faulty upstream plugin) are replaced by silence.

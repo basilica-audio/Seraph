@@ -9,10 +9,9 @@
 
 > **Work in progress.** Seraph is pre-1.0 and under active development. Binaries for macOS and Windows are available from the [Releases](../../releases) page (macOS builds are signed with a Developer ID certificate, notarized and stapled); building from source works too. Expect breaking changes until v1.0.0 ships (see [Roadmap](#roadmap)).
 
-<!-- ==BEGIN BODY== (plugin engineer: replace this block with What it is / Features / Signal flow / Roadmap) -->
 ## What it is
 
-Seraph is a choir and vocal processor built for operatic metal vocals: it tames sibilance, adds airy openness above the vocal's natural top end, glues dynamics together with a gentle broadband compressor, and thickens a lead or choir line with a click-free four-voice doubler - all in one channel-strip-style plugin. AU / VST3 / Standalone.
+A vocal and choir channel strip: de-esser, high shelf, broadband compressor and a four-voice doubler. AU / VST3 / Standalone.
 
 See [`docs/manual.md`](docs/manual.md) for the full user manual (signal-flow explanation, complete parameter reference, and mixing tips).
 
@@ -66,8 +65,7 @@ Full descriptions of what each parameter does musically are in [`docs/manual.md`
 
 ## Roadmap
 
-Tracked as GitHub milestones and issues (M1 DSP & tests - done for v0.1.0 - · M2 presets/state - done for v0.2.0 - · M3 custom GUI & a11y · M4 release/signing/v1.0.0). Read them with `gh issue list` / `gh api repos/basilica-audio/seraph/milestones`.
-<!-- ==END BODY== -->
+Open work is tracked in [issues](../../issues). The editor does not yet expose every parameter ([#53](../../issues/53)); the host's generic parameter view does.
 
 ## Documentation
 
