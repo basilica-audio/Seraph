@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A single NaN, infinite or overflowing input sample could leave filters and envelopes stuck, muting
   the plugin until the host reset it. Non-finite input is now replaced by silence, and a state that
   still overflows is cleared automatically (#48). *Sound: unchanged for finite, sane-level input.*
+- Blocks longer than the size the host declared are now processed completely; before, Mix was ignored
+  past the declared length (#49). *Sound: unchanged for hosts that respect their declared block size.*
 
 ### Security
 

@@ -683,3 +683,41 @@ TEST_CASE ("Automating Detune in Micro mode stays continuous", "[dsp][engine][sm
     INFO ("largest sample-to-sample slew " << largestSlew);
     CHECK (largestSlew < 0.2f);
 }
+
+TEST_CASE ("A block above the prepared maximum renders like prepared-size blocks", "[dsp][engine][robustness]")
+{
+    constexpr int prepared = 16;
+    constexpr int oversized = 512;
+
+    for (const auto mix : { 0.0f, 0.5f, 1.0f })
+    {
+        SeraphEngine whole, chunked;
+
+        for (auto* engine : { &whole, &chunked })
+        {
+            engine->setDoubleAmountProportion (0.8f);
+            engine->setCompAmountProportion (0.5f);
+            engine->setMixProportion (mix);
+            engine->prepare ({ 48000.0, static_cast<juce::uint32> (prepared), 2 });
+        }
+
+        juce::AudioBuffer<float> a (2, oversized), b (2, oversized);
+        TestHelpers::fillWithSine (a, 48000.0, 997.0, 0.5f);
+        b.makeCopyOf (a);
+
+        juce::dsp::AudioBlock<float> blockA (a), blockB (b);
+        whole.process (blockA);
+
+        for (int offset = 0; offset < oversized; offset += prepared)
+        {
+            auto chunk = blockB.getSubBlock (static_cast<size_t> (offset), static_cast<size_t> (prepared));
+            chunked.process (chunk);
+        }
+
+        INFO ("mix " << mix);
+
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < oversized; ++i)
+                REQUIRE (a.getSample (channel, i) == b.getSample (channel, i));
+    }
+}

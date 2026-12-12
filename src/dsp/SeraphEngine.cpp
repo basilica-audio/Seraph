@@ -169,6 +169,21 @@ void SeraphEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
     if (numSamples == 0)
         return;
 
+    // A host that exceeds the block size it declared is served in prepared-size
+    // chunks; the dry capture and the doubler's scratch buffers are that long.
+    const auto maximumChunk = static_cast<size_t> (dryBuffer.getNumSamples());
+
+    if (maximumChunk > 0 && numSamples > maximumChunk)
+    {
+        for (size_t offset = 0; offset < numSamples; offset += maximumChunk)
+        {
+            auto chunk = block.getSubBlock (offset, juce::jmin (maximumChunk, numSamples - offset));
+            process (chunk);
+        }
+
+        return;
+    }
+
     // Scrub non-finite input before the dry capture so the Mix dry path is
     // clean too. One compare per sample; finite samples are not written.
     for (size_t channel = 0; channel < numChannels; ++channel)
