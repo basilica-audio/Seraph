@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A NaN parameter value from a host or a hand-edited session is now ignored instead of reaching the
+  filter coefficients (#49). *Sound: unchanged.*
 - Latency changes (Double Mode, De-esser Lookahead) are now reported to the host from the message
   thread. `processBlock` no longer calls `setLatencySamples()`, which takes a lock, can allocate and
   raced `prepareToPlay` (#47). *Sound: unchanged.*
