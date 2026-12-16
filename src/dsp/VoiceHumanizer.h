@@ -2,17 +2,24 @@
 
 #include <juce_core/juce_core.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 
-// Per-voice "humanisation": three independent, very slow random walks that
-// drift a doubled voice's timing, pitch and level, so a stack of voices comes
-// apart the way real singers do instead of tracking clock-locked LFOs (SOTA
-// DSP brief ss3.4).
+// Per-voice "humanisation": three independent, very slow band-limited random
+// drifts of a doubled voice's timing, pitch and level, so a stack of voices
+// comes apart the way real singers do instead of tracking clock-locked LFOs
+// (SOTA DSP brief ss3.4).
 //
-// Each walk is uniform white noise from a seeded xorshift64 generator through
-// a one-pole low-pass at 0.5 Hz, evaluated at a fixed *control* rate rather
-// than per audio sample. The control rate is fixed at one update per
+// Each drift is uniform white noise from a seeded xorshift64 generator through
+// THREE cascaded one-pole low-passes at 0.3 Hz, evaluated at a fixed
+// *control* rate rather than per audio sample. A single one-pole is a random
+// walk whose increments stay white, which as a delay offset is a noise
+// generator (energy far outside the carrier of a tone through the voice); the
+// cascade rolls off at 18 dB/octave, so the offset is smooth and the delay's
+// read-head slope (the pitch error it causes) stays well below 0.2 %.
+// The doubler additionally ramps the delay per audio sample between control
+// updates (see Doubler::process()). The control rate is fixed at one update per
 // controlIntervalSamples samples and driven by an internal counter, so the
 // drift is independent of the host's block size and of how the engine happens
 // to slice a block - two renders of the same material through the same
@@ -42,17 +49,32 @@ public:
         smoothingCoefficient = static_cast<float> (
             1.0 - std::exp (-juce::MathConstants<double>::twoPi * walkFrequencyHz / controlRate));
 
-        // A one-pole low-pass of white noise has variance
-        // sigma_in^2 * a / (2 - a); with `a` this small (~2e-3 at 48 kHz) the
-        // raw output would swing by well under a percent of full depth, so
-        // the walk would be inaudible. Scaling by the inverse of that factor
-        // restores unit variance, and targetStandardDeviation then places the
-        // clamp at ~2.8 sigma so it engages rarely rather than squaring off
-        // the drift. The brief specifies the filter but not this
-        // normalisation; without it the feature would not move.
+        // The cascade's output variance is sigma_in^2 * sum(h[n]^2) for its
+        // impulse response h. With a coefficient this small that sum is far
+        // below one, so the raw output would be inaudible; scaling by its
+        // inverse restores unit variance, and targetStandardDeviation then
+        // places the clamp at ~2.8 sigma so it engages rarely. The sum is
+        // evaluated numerically here (prepare() is never on the audio thread).
+        std::array<double, cascadeStages> impulseState {};
+        double sumSquares = 0.0;
+        const auto smoothing = static_cast<double> (smoothingCoefficient);
+
+        for (int n = 0; n < impulseResponseLength; ++n)
+        {
+            double value = n == 0 ? 1.0 : 0.0;
+
+            for (auto& stage : impulseState)
+            {
+                stage += smoothing * (value - stage);
+                value = stage;
+            }
+
+            sumSquares += value * value;
+        }
+
         const auto whiteStandardDeviation = 1.0f / std::sqrt (3.0f); // uniform on [-1, 1]
         normalisationGain = targetStandardDeviation / whiteStandardDeviation
-                            * std::sqrt ((2.0f - smoothingCoefficient) / smoothingCoefficient);
+                            / static_cast<float> (std::sqrt (sumSquares));
 
         reset();
     }
@@ -66,7 +88,7 @@ public:
             if (states[walk] == 0)
                 states[walk] = 0x853C49E6748FEA9Bull;
 
-            filtered[walk] = 0.0f;
+            filtered[walk].fill (0.0f);
         }
 
         sampleCounter = 0;
@@ -85,9 +107,13 @@ public:
 
             for (int walk = 0; walk < numWalks; ++walk)
             {
-                const auto white = nextWhite (states[static_cast<size_t> (walk)]);
-                filtered[static_cast<size_t> (walk)] += smoothingCoefficient
-                                                        * (white - filtered[static_cast<size_t> (walk)]);
+                auto value = nextWhite (states[static_cast<size_t> (walk)]);
+
+                for (auto& stage : filtered[static_cast<size_t> (walk)])
+                {
+                    stage += smoothingCoefficient * (value - stage);
+                    value = stage;
+                }
             }
         }
     }
@@ -115,15 +141,20 @@ public:
 
 private:
     static constexpr int numWalks = 3;              // timing, pitch, level
-    static constexpr double walkFrequencyHz = 0.5;  // brief ss3.4
-    static constexpr float maxTimingMs = 10.0f;
+    static constexpr int cascadeStages = 3;
+    static constexpr int impulseResponseLength = 60000; // > 10 time constants at every supported rate
+    static constexpr double walkFrequencyHz = 0.3;  // per stage
+    // Timing is the quantity that moves the read head, so its range is set by
+    // the pitch error it may cause: 1.5 ms at the 0.3 Hz cascade keeps the
+    // peak slope under ~0.2 % (about 3 cents).
+    static constexpr float maxTimingMs = 1.5f;
     static constexpr float maxPitchCents = 3.0f;
     static constexpr float maxLevelDb = 1.5f;
     static constexpr float targetStandardDeviation = 0.35f;
 
     float walkValue (int walk) const noexcept
     {
-        return juce::jlimit (-1.0f, 1.0f, filtered[static_cast<size_t> (walk)] * normalisationGain);
+        return juce::jlimit (-1.0f, 1.0f, filtered[static_cast<size_t> (walk)][cascadeStages - 1] * normalisationGain);
     }
 
     // xorshift64*, mapped to a uniform value on [-1, 1]. Deliberately not
@@ -148,6 +179,6 @@ private:
     float normalisationGain = 0.0f;
 
     std::array<std::uint64_t, numWalks> states {};
-    std::array<float, numWalks> filtered {};
+    std::array<std::array<float, cascadeStages>, numWalks> filtered {};
     int sampleCounter = 0;
 };

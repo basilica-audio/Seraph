@@ -259,9 +259,15 @@ something to do halfway through a run of samples.
 ### Humanize (v0.3.0)
 
 `VoiceHumanizer` (`src/dsp/VoiceHumanizer.h`) gives each voice three
-independent slow random walks - timing (+/-10 ms), pitch (+/-3 cents) and level
-(+/-1.5 dB) - as uniform white noise from a seeded xorshift64 generator through
-a 0.5 Hz one-pole. Seeds are compile-time constants derived from the voice
+independent slow band-limited drifts - timing (+/-1.5 ms), pitch (+/-3 cents) and
+level (+/-1.5 dB) - as uniform white noise from a seeded xorshift64 generator
+through three cascaded 0.3 Hz one-poles. A single one-pole is a random walk
+whose increments stay white; as a delay offset that is a noise generator, so the
+cascade (18 dB/octave) keeps the delay's read-head slope under about 0.2 %. The
+doubler ramps the timing offset per sample between control updates, so the delay
+never steps. `tests/HumanizeSpectralTests.cpp` asserts that a 1 kHz and a 3 kHz
+tone at Humanize 100 % keep their energy within +/-30 Hz of the carrier (outside
+that band below -60 dB). Seeds are compile-time constants derived from the voice
 index, so nothing consults a clock: "random" here means decorrelated, not
 unrepeatable.
 
@@ -274,11 +280,10 @@ At depth 0 every output is *exactly* 0.0f, and the offsets are folded into the
 base delay before the modulation term, so `x + 0.0f` is exactly `x` and Classic
 mode stays bit-identical to v0.2.0. That is asserted, not assumed.
 
-One implementation note the brief did not specify: a one-pole low-pass of white
-noise has variance `sigma^2 * a / (2 - a)`, and with `a` this small (~2e-3 at
-48 kHz) the raw output would swing by well under a percent of full depth - the
-walk would be inaudible. The header scales by the inverse of that factor to
-restore unit variance and places the +/-1 clamp at about 2.8 sigma.
+One implementation note the brief did not specify: with a coefficient this small
+the filtered noise would swing by well under a percent of full depth. The header
+evaluates the cascade's noise gain numerically in `prepare()` and scales by its
+inverse to restore unit variance, placing the +/-1 clamp at about 2.8 sigma.
 
 ## Latency (invariant changed in v0.3.0)
 

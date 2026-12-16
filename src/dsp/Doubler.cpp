@@ -40,6 +40,7 @@ void Doubler::prepare (const juce::dsp::ProcessSpec& spec)
         spectralShifters[voice].prepare (sampleRate, maximumBlockSize);
         spectralShifters[voice].setFormantPreserveEnabled (formantPreserve);
         humanizers[voice].prepare (sampleRate, static_cast<int> (voice));
+        lastTimingOffsetMs[voice] = 0.0f;
         voiceScratch[voice].assign (static_cast<size_t> (maximumBlockSize), 0.0f);
     }
 
@@ -80,6 +81,8 @@ void Doubler::reset()
 
     for (auto& humanizer : humanizers)
         humanizer.reset();
+
+    lastTimingOffsetMs.fill (0.0f);
 
     mainPathDelay.setDelaySamples (getLatencySamples());
     mainPathDelay.reset();
@@ -275,7 +278,16 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
         // happened to have been at zero.
         humanizer.advance (samples);
 
-        const auto timingOffsetMs = humanizer.getTimingOffsetMs (humanize01);
+        // The timing offset is the one humanise term that moves a read head,
+        // so it is ramped linearly per sample from where the previous slice
+        // ended (a held-per-slice offset steps the delay and spreads a tone
+        // into broadband noise). At depth 0 both ends are exactly 0.0f, so
+        // the ramp adds an exact zero and Humanize == 0 stays bit-identical.
+        const auto timingStartMs = lastTimingOffsetMs[voice];
+        const auto timingEndMs = humanizer.getTimingOffsetMs (humanize01);
+        const auto timingStepMs = (timingEndMs - timingStartMs) / static_cast<float> (samples);
+        lastTimingOffsetMs[voice] = timingEndMs;
+
         const auto levelGain = humanizer.getLevelGain (humanize01);
 
         const auto depthSec = maxPitchRatioDeviation / (juce::MathConstants<float>::twoPi * config.lfoRateHz);
@@ -285,7 +297,14 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
         // modulation term is what keeps Humanize == 0 bit-identical: `x +
         // 0.0f` is exactly `x`, whereas adding a zero term after the
         // modulation would reassociate the sum.
-        const auto baseDelaySamples = (config.baseDelayMs + timingOffsetMs) * 0.001f * sampleRateF;
+        auto timingAt = [&] (int sample)
+        {
+            return timingStartMs + timingStepMs * static_cast<float> (sample + 1);
+        };
+        auto baseDelayAt = [&] (int sample)
+        {
+            return (config.baseDelayMs + timingAt (sample)) * 0.001f * sampleRateF;
+        };
         const auto phaseIncrement = juce::MathConstants<double>::twoPi * static_cast<double> (config.lfoRateHz) / sampleRate;
 
         const auto pan = config.panSpread * width01;
@@ -303,7 +322,7 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
                     const auto delaySamples = juce::jlimit (
                         minDelaySamples,
                         maxDelaySamples,
-                        baseDelaySamples + depthSamples * static_cast<float> (std::sin (phases[voice])));
+                        baseDelayAt (sample) + depthSamples * static_cast<float> (std::sin (phases[voice])));
 
                     delayLine.pushSample (0, monoScratch[static_cast<size_t> (sample)]);
                     voiceOut[sample] = delayLine.popSample (0, delaySamples) * levelGain;
@@ -322,10 +341,12 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
 
                 shifter.setDetuneCents (detuneCents * voiceDetuneScalers[voice]
                                         + humanizer.getPitchOffsetCents (humanize01));
-                shifter.setBaseDelayOffsetMs (timingOffsetMs);
 
                 for (int sample = 0; sample < samples; ++sample)
+                {
+                    shifter.setBaseDelayOffsetMs (timingAt (sample));
                     voiceOut[sample] = shifter.processSample (monoScratch[static_cast<size_t> (sample)]) * levelGain;
+                }
 
                 // Classic's LFO keeps running underneath so a switch back to
                 // it does not restart from a stale phase.
@@ -346,10 +367,10 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
 
                 shifter.process (monoScratch.data(), voiceOut, samples);
 
-                const auto preDelaySamples = juce::jlimit (minDelaySamples, maxDelaySamples, baseDelaySamples);
-
                 for (int sample = 0; sample < samples; ++sample)
                 {
+                    const auto preDelaySamples = juce::jlimit (minDelaySamples, maxDelaySamples, baseDelayAt (sample));
+
                     preDelay.pushSample (0, voiceOut[sample]);
                     voiceOut[sample] = preDelay.popSample (0, preDelaySamples) * levelGain;
                 }

@@ -191,6 +191,9 @@ private:
     std::array<SpectralShifter, numVoices> spectralShifters;
     std::array<juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear>, numVoices> shiftPreDelays;
     std::array<VoiceHumanizer, numVoices> humanizers;
+    // Timing offset each voice ended the previous slice on; the next slice
+    // ramps from here to the new value per sample so the delay never steps.
+    std::array<float, numVoices> lastTimingOffsetMs {};
 
     // Keeps the signal the voices are added onto aligned with the voices
     // themselves. In Shift mode the STFT engine delays each voice by its
