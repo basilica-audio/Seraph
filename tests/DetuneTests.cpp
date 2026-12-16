@@ -706,7 +706,7 @@ TEST_CASE ("Humanize: the random walks do not depend on the host's block size", 
 
     // An exact multiple of both chunk sizes, so the two runs end on the same
     // sample and the readings line up four-to-one.
-    constexpr int totalSamples = 49152; // 256 * 192 == 64 * 768
+    constexpr int totalSamples = 49152 * 20; // 20 s; 256 * 3840 == 64 * 15360
 
     const auto coarse = sampleWalk (256, totalSamples);
     const auto fine = sampleWalk (64, totalSamples);
@@ -727,7 +727,7 @@ TEST_CASE ("Humanize: the random walks do not depend on the host's block size", 
     {
         const auto minimum = *std::min_element (coarse.begin(), coarse.end());
         const auto maximum = *std::max_element (coarse.begin(), coarse.end());
-        CHECK (maximum - minimum > 0.5f); // milliseconds of drift across one second
+        CHECK (maximum - minimum > 0.3f); // milliseconds of drift across twenty seconds (sigma ~0.3 ms at 60 %)
     }
 }
 

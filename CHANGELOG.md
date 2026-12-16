@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Humanize no longer turns the doubled voices into noise.** The drift was a random walk used
+  directly as a delay offset, so a tone through a voice at 25-35% had as much energy outside +-30 Hz
+  of the carrier as in it (review figures: -4 dB at 1 kHz, +8 dB at 3 kHz re carrier). The drift is
+  now a three-pole band-limited signal (0.3 Hz per stage), the timing range is 1.5 ms (was 10 ms) so
+  the read-head slope stays under about 0.2 %, and the delay is ramped per sample. Test:
+  `tests/HumanizeSpectralTests.cpp` asserts energy outside +-30 Hz below -60 dB re carrier at 100% for
+  1 kHz and 3 kHz. *Sound: changed at Humanize above 0% (cleaner, tighter timing drift); unchanged at
+  0%, the default, which stays bit-identical. Factory presets affected: "Lead - Tight Stack" (25%)
+  and "Choir - Sacred Shift" (35%).*
 - A NaN parameter value from a host or a hand-edited session is now ignored instead of reaching the
   filter coefficients (#49). *Sound: unchanged.*
 - Latency changes (Double Mode, De-esser Lookahead) are now reported to the host from the message
