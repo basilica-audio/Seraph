@@ -28,7 +28,19 @@ void Doubler::prepare (const juce::dsp::ProcessSpec& spec)
         delayLine.setMaximumDelayInSamples (maxDelaySamples);
     }
 
+    for (auto& delayLine : cubicDelayLines)
+    {
+        delayLine.prepare (monoSpec);
+        delayLine.setMaximumDelayInSamples (maxDelaySamples);
+    }
+
     for (auto& delayLine : shiftPreDelays)
+    {
+        delayLine.prepare (monoSpec);
+        delayLine.setMaximumDelayInSamples (maxDelaySamples);
+    }
+
+    for (auto& delayLine : cubicShiftPreDelays)
     {
         delayLine.prepare (monoSpec);
         delayLine.setMaximumDelayInSamples (maxDelaySamples);
@@ -70,7 +82,13 @@ void Doubler::reset()
     for (auto& delayLine : delayLines)
         delayLine.reset();
 
+    for (auto& delayLine : cubicDelayLines)
+        delayLine.reset();
+
     for (auto& delayLine : shiftPreDelays)
+        delayLine.reset();
+
+    for (auto& delayLine : cubicShiftPreDelays)
         delayLine.reset();
 
     for (auto& shifter : microShifters)
@@ -171,6 +189,9 @@ void Doubler::resetActiveModeState()
         case Mode::classic:
             for (auto& delayLine : delayLines)
                 delayLine.reset();
+
+            for (auto& delayLine : cubicDelayLines)
+                delayLine.reset();
             break;
 
         case Mode::micro:
@@ -183,6 +204,9 @@ void Doubler::resetActiveModeState()
                 shifter.reset();
 
             for (auto& delayLine : shiftPreDelays)
+                delayLine.reset();
+
+            for (auto& delayLine : cubicShiftPreDelays)
                 delayLine.reset();
             break;
     }
@@ -246,6 +270,9 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
     };
 
     std::array<VoiceRuntime, numVoices> runtime {};
+
+    // 0 at Humanize 0 % (pure linear read), 1 from 5 % up.
+    const auto cubicWeight = juce::jmin (1.0f, humanize01 * 20.0f);
 
     auto* left = block.getChannelPointer (0);
     auto* right = numChannels > 1 ? block.getChannelPointer (1) : nullptr;
@@ -325,7 +352,10 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
                         baseDelayAt (sample) + depthSamples * static_cast<float> (std::sin (phases[voice])));
 
                     delayLine.pushSample (0, monoScratch[static_cast<size_t> (sample)]);
-                    voiceOut[sample] = delayLine.popSample (0, delaySamples) * levelGain;
+                    cubicDelayLines[voice].pushSample (0, monoScratch[static_cast<size_t> (sample)]);
+                    const auto linear = delayLine.popSample (0, delaySamples);
+                    const auto cubic = cubicDelayLines[voice].popSample (0, delaySamples);
+                    voiceOut[sample] = (linear + cubicWeight * (cubic - linear)) * levelGain;
 
                     phases[voice] += phaseIncrement;
                     if (phases[voice] >= juce::MathConstants<double>::twoPi)
@@ -372,7 +402,10 @@ void Doubler::process (juce::dsp::AudioBlock<float>& block) noexcept
                     const auto preDelaySamples = juce::jlimit (minDelaySamples, maxDelaySamples, baseDelayAt (sample));
 
                     preDelay.pushSample (0, voiceOut[sample]);
-                    voiceOut[sample] = preDelay.popSample (0, preDelaySamples) * levelGain;
+                    cubicShiftPreDelays[voice].pushSample (0, voiceOut[sample]);
+                    const auto linear = preDelay.popSample (0, preDelaySamples);
+                    const auto cubic = cubicShiftPreDelays[voice].popSample (0, preDelaySamples);
+                    voiceOut[sample] = (linear + cubicWeight * (cubic - linear)) * levelGain;
                 }
 
                 phases[voice] += phaseIncrement * samples;

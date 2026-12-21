@@ -94,7 +94,8 @@ TEST_CASE ("Humanize at 100% keeps a tone a tone (energy outside +-30 Hz below -
         for (const auto toneHz : { 1000.0, 3000.0 })
         {
             const auto outsideDb = outOfBandDb (mode, toneHz);
-            INFO ("mode " << static_cast<int> (mode) << ", tone " << toneHz << " Hz: " << outsideDb << " dB re carrier");
+            // WARN so the measured figure is in the log on success too.
+            WARN ("mode " << static_cast<int> (mode) << ", tone " << toneHz << " Hz: " << outsideDb << " dB re carrier");
             CHECK (outsideDb < -60.0);
         }
     }

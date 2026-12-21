@@ -41,10 +41,18 @@ void MicroPitchShifter::setDetuneCents (float newDetuneCents) noexcept
     if (juce::exactlyEqual (newDetuneCents, detuneCents))
         return;
 
+    // The two sweep directions map phase to delay in opposite senses, so a
+    // change of direction (humanised detune crossing zero) mirrors the phase:
+    // both heads keep their delay and gain instead of jumping (a click).
+    const auto wasShrinking = ratio > 1.0f;
+
     detuneCents = newDetuneCents;
     ratio = std::pow (2.0f, detuneCents / 1200.0f);
 
     const auto ratioOffset = std::abs (ratio - 1.0f);
+
+    if ((ratio > 1.0f) != wasShrinking && sweepPhase > 0.0)
+        sweepPhase = 1.0 - sweepPhase;
 
     if (ratioOffset > ratioDeadZone)
     {

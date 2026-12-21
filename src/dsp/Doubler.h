@@ -190,6 +190,14 @@ private:
     std::array<MicroPitchShifter, numVoices> microShifters;
     std::array<SpectralShifter, numVoices> spectralShifters;
     std::array<juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear>, numVoices> shiftPreDelays;
+    // Same signal and delay as the linear lines above, read with 3rd-order
+    // Lagrange interpolation. Humanize moves the fractional delay through many
+    // samples per second, and linear interpolation's fraction-dependent loss
+    // then amplitude-modulates the top end (sidebands ~100 Hz off the carrier).
+    // Used only as Humanize rises, so Humanize 0 % stays bit-identical.
+    using CubicDelayLine = juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd>;
+    std::array<CubicDelayLine, numVoices> cubicDelayLines;
+    std::array<CubicDelayLine, numVoices> cubicShiftPreDelays;
     std::array<VoiceHumanizer, numVoices> humanizers;
     // Timing offset each voice ended the previous slice on; the next slice
     // ramps from here to the new value per sample so the delay never steps.
