@@ -85,6 +85,7 @@ SeraphAudioProcessor::SeraphAudioProcessor()
     doubleFormant = apvts.getRawParameterValue (ParamIDs::doubleFormant);
     deEssLink = apvts.getRawParameterValue (ParamIDs::deEssLink);
     deEssKnee = apvts.getRawParameterValue (ParamIDs::deEssKnee);
+    deEssMode = apvts.getRawParameterValue (ParamIDs::deEssMode);
     deEssLookahead = apvts.getRawParameterValue (ParamIDs::deEssLookahead);
     airFreq = apvts.getRawParameterValue (ParamIDs::airFreq);
     compLink = apvts.getRawParameterValue (ParamIDs::compLink);
@@ -94,6 +95,7 @@ SeraphAudioProcessor::SeraphAudioProcessor()
     jassert (doubleFormant != nullptr);
     jassert (deEssLink != nullptr);
     jassert (deEssKnee != nullptr);
+    jassert (deEssMode != nullptr);
     jassert (deEssLookahead != nullptr);
     jassert (airFreq != nullptr);
     jassert (compLink != nullptr);
@@ -251,6 +253,7 @@ void SeraphAudioProcessor::pushParametersToEngine()
     apply (deEssListen, [this] (float v) { engine.setDeEssListenEnabled (v >= 0.5f); });
     apply (deEssLink, [this] (float v) { engine.setDeEssLinkEnabled (v >= 0.5f); });
     apply (deEssKnee, [this] (float v) { engine.setDeEssKneeDb (v); });
+    apply (deEssMode, [this] (float v) { engine.setDeEssRelativeEnabled (v >= 0.5f); });
     apply (deEssLookahead, [this] (float v) { engine.setDeEssLookaheadMs (v); });
     apply (airDb, [this] (float v) { engine.setAirDb (v); });
     apply (airFreq, [this] (float v) { engine.setAirFrequencyChoice (static_cast<int> (std::lround (v))); });

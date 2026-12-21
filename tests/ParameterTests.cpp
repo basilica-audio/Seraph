@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "params/ParameterIds.h"
 
+#include <map>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -75,17 +77,18 @@ TEST_CASE ("Processor instantiates with the expected parameters", "[processor][p
             ParamIDs::deEssLookahead,
             ParamIDs::airFreq,
             ParamIDs::compLink,
+            ParamIDs::deEssMode,
         };
 
         for (const auto* id : allIds)
             CHECK (apvts.getParameter (id) != nullptr);
     }
 
-    SECTION ("total parameter count matches the v0.3.0 layout")
+    SECTION ("total parameter count matches the current layout")
     {
         // v0.1.0 had 10; v0.2.0 adds DeEssWidth (docs/design-brief.md ss2.1);
         // v0.3.0 adds the eight SOTA parameters (brief ss4).
-        CHECK (apvts.processor.getParameters().size() == 19);
+        CHECK (apvts.processor.getParameters().size() == 20);
     }
 
     SECTION ("v0.3.0 parameters are appended after the frozen v0.2.0 block")
@@ -94,7 +97,7 @@ TEST_CASE ("Processor instantiates with the expected parameters", "[processor][p
         // pointing at the same parameter across the upgrade, so the eleven
         // pre-existing parameters have to retain indices 0-10.
         const auto& parameters = apvts.processor.getParameters();
-        REQUIRE (parameters.size() == 19);
+        REQUIRE (parameters.size() == 20);
 
         static constexpr const char* frozenOrder[] = {
             ParamIDs::deEss,        ParamIDs::deEssFreq,   ParamIDs::deEssListen,
@@ -261,4 +264,25 @@ TEST_CASE ("Processor instantiates with the expected parameters", "[processor][p
         REQUIRE (param != nullptr);
         CHECK (param->get() == false);
     }
+}
+
+TEST_CASE ("AU version hints are pinned per parameter", "[parameters][au]")
+{
+    // basilica-audio/.github#14: released parameters keep hint 1; every later
+    // parameter carries its first release's hint. A new parameter without an
+    // entry here fails.
+    const std::map<juce::String, int> laterHints { { ParamIDs::deEssMode, 500 } };
+
+    SeraphAudioProcessor processor;
+
+    for (auto* parameter : processor.getParameters())
+    {
+        auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (parameter);
+        REQUIRE (withId != nullptr);
+        CAPTURE (withId->paramID);
+        const auto later = laterHints.find (withId->paramID);
+        CHECK (parameter->getVersionHint() == (later != laterHints.end() ? later->second : 1));
+    }
+
+    CHECK (processor.getParameters().size() == 19 + static_cast<int> (laterHints.size()));
 }

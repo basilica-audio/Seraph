@@ -111,6 +111,13 @@ public:
     // hard knee, evaluated through the original expression.
     void setKneeWidthDb (float newKneeWidthDb);
 
+    // Level-relative mode (deEssMode "Relative"). False is the fixed-threshold
+    // band subtraction described above, bit-identical to earlier releases.
+    // True detects how much of the signal's energy sits above the split
+    // (high-passed level / full-band level), so the reduction no longer
+    // depends on how hot the take is, and applies it as a dynamic high shelf.
+    void setRelativeEnabled (bool shouldBeRelative) noexcept { relativeEnabled = shouldBeRelative; }
+
     // Lookahead in milliseconds, 0 to maxLookaheadMs (v0.3.0). Adds
     // round(ms * sr / 1000) samples of reported latency; see
     // getLatencySamples().
@@ -136,6 +143,10 @@ public:
             if (! basilica::isFiniteSample (envelope))
                 return false;
 
+        for (const auto envelope : fullEnvelopeState)
+            if (! basilica::isFiniteSample (envelope))
+                return false;
+
         return true;
     }
 
@@ -151,6 +162,16 @@ private:
     static constexpr float maxDetectorQ = 3.0f;  // DeEssWidth == 0% (narrow)
     static constexpr float thresholdDb = -28.0f;
     static constexpr float maxReductionRangeDb = 24.0f; // at amount == 100%
+
+    // Relative mode. The detector high-pass sits a little below Freq; the
+    // ratio of its level to the full-band level is near 0 dB on an ess and far
+    // below -15 dB on vowels. The shelf midpoint sits lower still so the
+    // average 4-12 kHz reduction matches the metered figure at Freq ~6.5 kHz.
+    static constexpr float relativeDetectorFrequencyRatio = 0.7f;
+    static constexpr float relativeShelfFrequencyRatio = 0.55f;
+    static constexpr float relativeThresholdDb = -10.0f;
+    // Below this full-band mean square (-60 dBFS) nothing is reduced.
+    static constexpr float relativeFloorMeanSquare = 1.0e-6f;
     static constexpr double attackTimeSeconds = 0.001;
     static constexpr double releaseTimeSeconds = 0.08;
 
@@ -176,6 +197,12 @@ private:
     // Per-channel envelope followers (one-pole attack/release on the
     // squared bandpassed signal), sized in prepare().
     std::vector<float> envelopeState;
+
+    // Relative mode: full-band envelope and the shelf's two integrator states.
+    std::vector<float> fullEnvelopeState;
+    std::vector<float> shelfState1;
+    std::vector<float> shelfState2;
+    bool relativeEnabled = false;
 
     // Lookahead ring buffers, one pair per channel: the input and its
     // bandpassed copy, both read at the same delay so the subtraction stays

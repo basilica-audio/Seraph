@@ -461,11 +461,21 @@ TEST_CASE ("A v0.2.0 session renders bit-identically after upgrading", "[dsp][en
     {
         for (const auto blockSize : { 64, 1024 })
         {
+            // A fresh instance starts from the factory Default preset, which
+            // selects the Relative de-esser (v0.5.0). The v0.2.0 promise is
+            // about the Classic detector, so pin it on the fresh side.
             SeraphAudioProcessor fresh;
+            auto* freshMode = fresh.apvts.getParameter (ParamIDs::deEssMode);
+            REQUIRE (freshMode != nullptr);
+            freshMode->setValueNotifyingHost (0.0f);
             const auto freshOutput = renderCompatibility (fresh, sampleRate, blockSize, 1.0);
 
             SeraphAudioProcessor migrated;
             migrated.setStateInformation (legacyState.getData(), static_cast<int> (legacyState.getSize()));
+
+            // The real guarantee: a saved session without deEssMode loads as
+            // Classic, whatever the factory Default preset selects.
+            REQUIRE (migrated.apvts.getRawParameterValue (ParamIDs::deEssMode)->load() < 0.5f);
             const auto migratedOutput = renderCompatibility (migrated, sampleRate, blockSize, 1.0);
 
             INFO ("sample rate " << sampleRate << ", block size " << blockSize);

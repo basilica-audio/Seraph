@@ -23,6 +23,7 @@
         "deEssKnee": 4.0,
         "deEssLookahead": 0.0,
         "airFreq": 1.0,
-        "compLink": 0.0
+        "compLink": 0.0,
+        "deEssMode": 0.0
     }
 }
