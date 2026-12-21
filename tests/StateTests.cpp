@@ -201,13 +201,13 @@ TEST_CASE ("A state tree without the version attribute reads as schema version 1
     CHECK (SeraphAudioProcessor::readStateSchemaVersion (legacyState) == 1);
 }
 
-TEST_CASE ("State round-trip is exact for all 19 parameters", "[state][schema]")
+TEST_CASE ("State round-trip is exact for all 20 parameters", "[state][schema]")
 {
     SeraphAudioProcessor processor;
     processor.prepareToPlay (48000.0, 512);
 
     const auto& parameters = processor.apvts.processor.getParameters();
-    REQUIRE (parameters.size() == 19);
+    REQUIRE (parameters.size() == 20);
 
     // Drive every parameter to a non-default position.
     //

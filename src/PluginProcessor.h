@@ -132,6 +132,7 @@ private:
     std::atomic<float>* doubleFormant = nullptr;
     std::atomic<float>* deEssLink = nullptr;
     std::atomic<float>* deEssKnee = nullptr;
+    std::atomic<float>* deEssMode = nullptr;
     std::atomic<float>* deEssLookahead = nullptr;
     std::atomic<float>* airFreq = nullptr;
     std::atomic<float>* compLink = nullptr;

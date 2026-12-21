@@ -34,6 +34,9 @@ void DeEsser::prepare (const juce::dsp::ProcessSpec& spec)
     detectorFilters.clear();
     detectorFilters.resize (numChannels); // Filter<float> is move-only (owns a HeapBlock), so resize() rather than assign()
     envelopeState.assign (numChannels, 0.0f);
+    fullEnvelopeState.assign (numChannels, 0.0f);
+    shelfState1.assign (numChannels, 0.0f);
+    shelfState2.assign (numChannels, 0.0f);
 
     // Ring buffers big enough for the maximum lookahead at this sample rate,
     // plus one guard sample so a read at the maximum offset never collides
@@ -82,6 +85,9 @@ void DeEsser::reset()
         filter.reset();
 
     std::fill (envelopeState.begin(), envelopeState.end(), 0.0f);
+    std::fill (fullEnvelopeState.begin(), fullEnvelopeState.end(), 0.0f);
+    std::fill (shelfState1.begin(), shelfState1.end(), 0.0f);
+    std::fill (shelfState2.begin(), shelfState2.end(), 0.0f);
     std::fill (inputHistory.begin(), inputHistory.end(), 0.0f);
     std::fill (bandHistory.begin(), bandHistory.end(), 0.0f);
 
@@ -185,7 +191,10 @@ void DeEsser::process (juce::dsp::AudioBlock<float>& block) noexcept
     // Coefficients<float>::makeBandPass (used once in prepare() above),
     // which heap-allocates a brand new Coefficients object on every call.
     // See RealtimeCoefficients.h and basilica-audio/Seraph issue #13.
-    const auto rawCoefficients = juce::dsp::IIR::ArrayCoefficients<float>::makeBandPass (sampleRate, frequencyHz, detectorQ);
+    const auto rawCoefficients = relativeEnabled
+        ? juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass (
+              sampleRate, clampBelowNyquist (frequencyHz * relativeDetectorFrequencyRatio, sampleRate), 0.70710678f)
+        : juce::dsp::IIR::ArrayCoefficients<float>::makeBandPass (sampleRate, frequencyHz, detectorQ);
     srph::applyBiquadCoefficients (*detectorCoefficients, rawCoefficients);
 
     const auto maxReductionDb = amount01 * maxReductionRangeDb;
@@ -195,6 +204,11 @@ void DeEsser::process (juce::dsp::AudioBlock<float>& block) noexcept
     // for a level detector running at block rate.
     const auto attackCoeff = std::exp (-1.0 / (attackTimeSeconds * sampleRate));
     const auto releaseCoeff = std::exp (-1.0 / (releaseTimeSeconds * sampleRate));
+
+    // Relative mode's shelf (trapezoidal state-variable high shelf, Q 0.707):
+    // only the gain changes per sample, the frequency term once per block.
+    const auto shelfTan = static_cast<float> (std::tan (juce::MathConstants<double>::pi
+        * static_cast<double> (clampBelowNyquist (frequencyHz * relativeShelfFrequencyRatio, sampleRate)) / sampleRate));
 
     // A lookahead change re-points the read head; crossfade from the old
     // position to the new one rather than jumping.
@@ -220,6 +234,7 @@ void DeEsser::process (juce::dsp::AudioBlock<float>& block) noexcept
     for (size_t sample = 0; sample < numSamples; ++sample)
     {
         float linkedEnvelope = 0.0f;
+        float linkedFullEnvelope = 0.0f;
 
         for (int channel = 0; channel < channels; ++channel)
         {
@@ -235,6 +250,12 @@ void DeEsser::process (juce::dsp::AudioBlock<float>& block) noexcept
             envelope = static_cast<float> (coeff * envelope + (1.0 - coeff) * rectified);
 
             linkedEnvelope = juce::jmax (linkedEnvelope, envelope);
+
+            auto& fullEnvelope = fullEnvelopeState[static_cast<size_t> (channel)];
+            const auto square = inputSample * inputSample;
+            const auto fullCoeff = square > fullEnvelope ? attackCoeff : releaseCoeff;
+            fullEnvelope = static_cast<float> (fullCoeff * fullEnvelope + (1.0 - fullCoeff) * square);
+            linkedFullEnvelope = juce::jmax (linkedFullEnvelope, fullEnvelope);
 
             // The detector above runs on the *undelayed* band; the history
             // below is what the output path reads, delayed.
@@ -272,10 +293,33 @@ void DeEsser::process (juce::dsp::AudioBlock<float>& block) noexcept
                 continue;
             }
 
+            // Runs the shelf on `input` at linear shelf gain `gain`; at gain
+            // 1 it returns `input` exactly while keeping its state current.
+            auto shelve = [this, channel, shelfTan] (float input, float gain) noexcept
+            {
+                auto& s1 = shelfState1[static_cast<size_t> (channel)];
+                auto& s2 = shelfState2[static_cast<size_t> (channel)];
+                const auto a = std::sqrt (gain);
+                const auto g = shelfTan * std::sqrt (a);
+                constexpr auto k = 1.41421356f;
+                const auto a1 = 1.0f / (1.0f + g * (g + k));
+                const auto a2 = g * a1;
+                const auto a3 = g * a2;
+                const auto v3 = input - s2;
+                const auto v1 = a1 * s1 + a2 * v3;
+                const auto v2 = s2 + a2 * s1 + a3 * v3;
+                s1 = 2.0f * v1 - s1;
+                s2 = 2.0f * v2 - s2;
+                return gain * input + k * (1.0f - a) * a * v1 + (1.0f - gain) * v2;
+            };
+
             if (bypassed)
             {
                 // Bit-exact bypass. With lookahead engaged it is a bit-exact
                 // *delayed* bypass, so the reported latency stays truthful.
+                if (relativeEnabled)
+                    shelve (delayedInput, 1.0f);
+
                 if (lookaheadEngaged)
                     data[sample] = delayedInput;
 
@@ -284,7 +328,15 @@ void DeEsser::process (juce::dsp::AudioBlock<float>& block) noexcept
 
             const auto detectorEnvelope = linkEnabled ? linkedEnvelope : envelopeState[static_cast<size_t> (channel)];
             const auto envelopeDb = juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (detectorEnvelope, 1.0e-12f)), -120.0f);
-            const auto overshootDb = envelopeDb - thresholdDb;
+            auto overshootDb = envelopeDb - thresholdDb;
+
+            if (relativeEnabled)
+            {
+                const auto full = linkEnabled ? linkedFullEnvelope : fullEnvelopeState[static_cast<size_t> (channel)];
+                const auto fullDb = juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (full, 1.0e-12f)), -120.0f);
+                overshootDb = full > relativeFloorMeanSquare ? envelopeDb - fullDb - relativeThresholdDb
+                                                             : -120.0f;
+            }
             const auto reductionDb = computeReductionDb (overshootDb, maxReductionDb);
             const auto instantaneousGain = juce::Decibels::decibelsToGain (-reductionDb);
 
@@ -294,16 +346,33 @@ void DeEsser::process (juce::dsp::AudioBlock<float>& block) noexcept
             // returns its argument unchanged.
             const auto gainFactor = gainMinima[static_cast<size_t> (channel)].process (instantaneousGain);
 
-            auto output = delayedInput + delayedBand * (gainFactor - 1.0f);
+            float output = 0.0f;
 
-            if (fadingLookahead)
+            if (relativeEnabled)
             {
-                // Both read positions come from the same ring buffer, so the
-                // crossfade costs one extra pair of reads while it lasts.
-                const auto oldInput = readHistory (inputHistory, previousLookaheadSamples);
-                const auto oldBand = readHistory (bandHistory, previousLookaheadSamples);
-                const auto oldOutput = oldInput + oldBand * (gainFactor - 1.0f);
-                output = oldOutput * (1.0f - lookaheadFadeGain) + output * lookaheadFadeGain;
+                // A lookahead change crossfades the two read positions ahead
+                // of the shelf, which keeps one state.
+                auto shelfInput = delayedInput;
+
+                if (fadingLookahead)
+                    shelfInput = readHistory (inputHistory, previousLookaheadSamples) * (1.0f - lookaheadFadeGain)
+                                 + delayedInput * lookaheadFadeGain;
+
+                output = shelve (shelfInput, gainFactor);
+            }
+            else
+            {
+                output = delayedInput + delayedBand * (gainFactor - 1.0f);
+
+                if (fadingLookahead)
+                {
+                    // Both read positions come from the same ring buffer, so
+                    // the crossfade costs one extra pair of reads while it lasts.
+                    const auto oldInput = readHistory (inputHistory, previousLookaheadSamples);
+                    const auto oldBand = readHistory (bandHistory, previousLookaheadSamples);
+                    const auto oldOutput = oldInput + oldBand * (gainFactor - 1.0f);
+                    output = oldOutput * (1.0f - lookaheadFadeGain) + output * lookaheadFadeGain;
+                }
             }
 
             data[sample] = output;

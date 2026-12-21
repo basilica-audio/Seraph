@@ -81,6 +81,7 @@ public:
     void setDeEssListenEnabled (bool shouldListen);
     void setDeEssLinkEnabled (bool shouldLink);
     void setDeEssKneeDb (float newKneeDb);
+    void setDeEssRelativeEnabled (bool shouldBeRelative) { deEsser.setRelativeEnabled (shouldBeRelative); }
     void setDeEssLookaheadMs (float newLookaheadMs);
     void setAirDb (float newAirDb);
     void setAirFrequencyChoice (int choiceIndex);

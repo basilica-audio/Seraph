@@ -55,7 +55,7 @@ The Gentle Compressor stage (added in M1) sits between Air and the Doubler: dyna
 | `src/params` | Parameter layout and `AudioProcessorValueTreeState` definitions - parameter IDs, ranges, defaults. Single source of truth for what a preset captures. |
 | `src/presets` | M2 preset system (`.scaffold/specs/preset-system-m2.md`) - `PresetManager` (factory/user preset discovery, load/save/import/export, dirty tracking, default resolution) and `PresetBar` (the editor's preset strip). Copied verbatim from sibling plugin nave, the suite's M2 pilot - see nave's `docs/preset-system-notes.md` for the replication recipe. `Localisation.{h,cpp}` installs the German frame-string translation (`resources/i18n/de.txt`). |
 | `src/PluginProcessor.*` | Host plumbing: APVTS construction, `prepareToPlay`/`processBlock`/`reset`, dynamic latency reporting, state save/load (including the schema version stamp), and owning the `PresetManager` instance. Reads APVTS values and pushes them into `SeraphEngine` every block; does not implement any DSP itself. |
-| `src/PluginEditor.*`, `src/gui` | The editor: a rendered background plate with control sprites placed from `resources/gui/layout_manifest.json`, plus the `PresetBar`. It exposes 11 of the 19 parameters (issue #53). |
+| `src/PluginEditor.*`, `src/gui` | The editor: a rendered background plate with control sprites placed from `resources/gui/layout_manifest.json`, plus the `PresetBar`. It exposes 11 of the 20 parameters (issue #53). |
 
 Dependency direction is one-way: `PluginEditor` -> `params` (via attachments) and `PluginProcessor` -> `params` + `dsp`. `src/dsp` has no upward dependency on the processor or UI, which is what keeps `SeraphEngine` testable in isolation.
 

@@ -248,6 +248,16 @@ namespace srph
             "Comp Link",
             false));
 
+        //======================================================================
+        // DeEssMode: Classic is the released law and the default, so existing
+        // sessions do not move. Added in 0.5.0, hence AU version hint 500
+        // (basilica-audio/.github#14); released parameters keep hint 1.
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { ParamIDs::deEssMode, 500 },
+            "De-Ess Mode",
+            juce::StringArray { "Classic", "Relative" },
+            0));
+
         return layout;
     }
 }

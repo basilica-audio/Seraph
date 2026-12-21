@@ -124,4 +124,9 @@ namespace ParamIDs
     // computed from max(env_L, env_R) - including the program-dependent
     // auto-release state machine - drives both channels.
     inline constexpr auto compLink = "compLink";
+
+    // De-esser law, choice: 0 = Classic (fixed -28 dBFS threshold, default, as
+    // released), 1 = Relative (level-independent detection, dynamic high
+    // shelf). The factory Default preset selects Relative.
+    inline constexpr auto deEssMode = "deEssMode";
 }

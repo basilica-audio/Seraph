@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **New de-esser law, "Relative" (`De-Ess Mode`).** It compares the level above the split with the
+  full-band level instead of a fixed -28 dBFS threshold, so a quiet and a hot take are de-essed the
+  same, and it reduces with a dynamic high shelf instead of a narrow notch. `De-Ess Width` has no
+  effect in this mode. *Sound: changed only where Relative is selected, which the factory Default
+  preset (and therefore a new instance) does. Existing sessions and the other factory presets stay
+  on Classic, unchanged.*
+
 ### Fixed
 
 - **Humanize no longer turns the doubled voices into noise.** The drift was a random walk used
